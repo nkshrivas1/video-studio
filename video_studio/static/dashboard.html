@@ -16,10 +16,13 @@
         </a>
         <nav class="nav-tabs" aria-label="Primary">
           <a href="/" class="nav-tab">Studio</a>
+          <a href="/editor" class="nav-tab">Editor</a>
           <a href="/dashboard" class="nav-tab is-active">Analytics</a>
         </nav>
       </div>
       <div class="topbar-meta">
+        <span id="queueDashBadge" class="status-pill status-neutral">Queue</span>
+        <span id="s3Badge" class="status-pill status-neutral" hidden>S3</span>
         <span id="pgBadge" class="status-pill status-neutral">DB</span>
         <span id="userPill" class="status-pill status-neutral">Loading...</span>
         <button id="logoutBtn" type="button" class="ghost-btn">Logout</button>

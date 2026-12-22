@@ -25,10 +25,22 @@ services:
     environment:
       - DATA_DIR=/app/data
       - STYLES_DIR=/app/styles
+      - DB_BACKEND=${DB_BACKEND:-postgres}
       - POSTGRES_URL=postgresql://postgres:${POSTGRES_PASSWORD:-videostudio}@postgres:5432/video_studio
+      - SECRET_KEY=${SECRET_KEY:-}
+      - CACHE_MAX_MB=${CACHE_MAX_MB:-512}
+      - DEFAULT_RENDERER=${DEFAULT_RENDERER:-pillow}
+      - HYPERFRAMES_BIN=${HYPERFRAMES_BIN:-}
       - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-4096}
       - MIN_FREE_DISK_GB=${MIN_FREE_DISK_GB:-2.0}
       - FILE_RETENTION_MINUTES=${FILE_RETENTION_MINUTES:-15}
+      - MAX_CONCURRENT_JOBS=${MAX_CONCURRENT_JOBS:-1}
+      - MAX_QUEUE_SIZE=${MAX_QUEUE_SIZE:-20}
+      - MAX_ACTIVE_PER_USER=${MAX_ACTIVE_PER_USER:-2}
+      - S3_BUCKET=${S3_BUCKET:-}
+      - S3_REGION=${S3_REGION:-ap-south-1}
+      - S3_PREFIX=${S3_PREFIX:-}
+      - S3_PRESIGN_TTL_SEC=${S3_PRESIGN_TTL_SEC:-3600}
       - ADMIN_EMAIL=${ADMIN_EMAIL:-admin@videostudio.local}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-change-this-strong-password}
       - ADMIN_NAME=${ADMIN_NAME:-Admin}
@@ -44,6 +56,8 @@ services:
       - OTP_DEV_CONSOLE=${OTP_DEV_CONSOLE:-false}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.2:3b}
     volumes:
       - ./data:/app/data
       - ./styles:/app/styles:ro

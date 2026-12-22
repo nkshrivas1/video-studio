@@ -1,5 +1,7 @@
 (() => {
   const els = {
+    queueDashBadge: document.getElementById("queueDashBadge"),
+    s3Badge: document.getElementById("s3Badge"),
     pgBadge: document.getElementById("pgBadge"),
     userPill: document.getElementById("userPill"),
     logoutBtn: document.getElementById("logoutBtn"),
@@ -229,6 +231,18 @@
     isAdmin = Boolean(data.is_admin);
 
     els.userPill.textContent = `${currentUser.email} (${currentUser.role})`;
+    if (data.queue) {
+      const q = data.queue;
+      els.queueDashBadge.textContent = `Queue: ${q.active_workers}/${q.max_concurrent_jobs} active · ${q.queued_jobs}/${q.max_queue_size} waiting`;
+      els.queueDashBadge.className = q.queue_full ? "status-pill status-err" : "status-pill status-neutral";
+    }
+    if (data.s3 && data.s3.enabled) {
+      els.s3Badge.textContent = `S3: ${data.s3.bucket}`;
+      els.s3Badge.className = "status-pill status-ok";
+      els.s3Badge.hidden = false;
+    } else {
+      els.s3Badge.hidden = true;
+    }
     if (data.postgres && data.postgres.connected) {
       els.pgBadge.textContent = "PostgreSQL Synced";
       els.pgBadge.className = "status-pill status-ok";

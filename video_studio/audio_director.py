@@ -552,16 +552,24 @@ def match_broll_strict(styles_dir: Path | None, text: str, explicit_category: st
 
 
 def _resolve_ai_credentials(ai_provider: str = "off", ai_api_key: str = "") -> tuple[str, str]:
-    """Return (provider, api_key) if configured either by UI session header or server .env."""
+    """Return (provider, api_key) if configured either by UI session header, server .env, or local Ollama."""
     prov = (ai_provider or "off").strip().lower()
     if prov == "off":
         return ("", "")
     key = (ai_api_key or "").strip()
+    if prov == "ollama":
+        return ("ollama", "local")
     if prov == "auto":
         if os.environ.get("GEMINI_API_KEY", "").strip():
             return ("gemini", os.environ["GEMINI_API_KEY"].strip())
         if os.environ.get("OPENAI_API_KEY", "").strip():
             return ("openai", os.environ["OPENAI_API_KEY"].strip())
+        try:
+            from ai_providers.ollama import ollama_status
+            if ollama_status(timeout=0.6).get("available"):
+                return ("ollama", "local")
+        except Exception:
+            pass
         return ("", "")
     if prov == "gemini":
         return ("gemini", key or os.environ.get("GEMINI_API_KEY", "").strip())
@@ -571,9 +579,16 @@ def _resolve_ai_credentials(ai_provider: str = "off", ai_api_key: str = "") -> t
 
 
 def available_server_ai_providers() -> dict[str, bool]:
+    ol_ok = False
+    try:
+        from ai_providers.ollama import ollama_status
+        ol_ok = bool(ollama_status(timeout=0.5).get("available"))
+    except Exception:
+        ol_ok = False
     return {
         "gemini": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
         "openai": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
+        "ollama": ol_ok,
     }
 
 
@@ -702,6 +717,13 @@ def _call_llm_json(prompt: str, provider: str, api_key: str) -> tuple[dict | Non
             err_msg = _sanitize_error(f"{type(exc).__name__}: {exc}", api_key)
             print(f"[audio_director] AI director (openai/{model}) failed: {err_msg}")
             return (None, 0, "", err_msg)
+
+    if provider == "ollama":
+        from ai_providers.ollama import OllamaProvider
+        res = OllamaProvider().generate_json(prompt, timeout=45)
+        if res.ok and res.payload:
+            return (res.payload, res.total_tokens, res.model, "")
+        return (None, res.total_tokens, res.model, res.error or "Ollama request failed")
 
     return (None, 0, "", f"Unsupported provider: {provider}")
 
@@ -923,16 +945,19 @@ def build_audio_synced_plan(
     if llm_err and ai_provider != "off":
         ai_meta["error"] = llm_err
     if llm_plan and isinstance(llm_plan.get("beats"), list):
+        from ai_providers.orchestrator import validate_ai_beat_payload
+        validated_beats = validate_ai_beat_payload(llm_plan, duration_sec=duration)
+        used_prov = "ollama" if (ai_provider == "ollama" or llm_model.startswith(("llama", "qwen", "mistral", "gemma"))) else ("gemini" if "gemini" in llm_model else "openai")
         ai_meta = {
             "used": True,
-            "provider": "gemini" if "gemini" in llm_model else "openai",
+            "provider": used_prov,
             "model": llm_model,
             "tokens": llm_tokens,
         }
         pip_side = "right"
         broll_dir = (styles_dir / "B rolls") if styles_dir else None
         max_llm_beats = max(4, min(45, int(duration // 4.5)))
-        for b in llm_plan["beats"][:max_llm_beats]:
+        for b in validated_beats[:max_llm_beats]:
             bs = round(float(b.get("start", 0.0)), 2)
             be = round(min(duration - 0.55, float(b.get("end", bs + 3.0))), 2)
             btype = str(b.get("type") or "lower_third").strip().lower()

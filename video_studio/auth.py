@@ -1,6 +1,9 @@
 """
-Lightweight authentication & session management for Video Studio.
-Uses Python stdlib scrypt + SQLite HttpOnly sessions (zero external deps, ARM64-safe).
+Authentication, HMAC-hardened OTP verification, hashed session tokens,
+and DB-backed brute-force rate limiting for Video Studio.
+
+Uses Python stdlib scrypt + HMAC-SHA256 + SHA-256 session token hashes
+(zero external crypto dependencies, ARM64-safe).
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 
@@ -32,12 +36,50 @@ def hash_password(password: str, salt_hex: str | None = None) -> str:
 def verify_password(password: str, stored_hash: str) -> bool:
     try:
         scheme, salt_hex, expected_hex = stored_hash.split("$", 2)
-        if scheme != "scrypt":
+        if scheme != "scrypt" or not salt_hex or not expected_hex:
             return False
         candidate = hash_password(password, salt_hex=salt_hex)
         return hmac.compare_digest(candidate, stored_hash)
     except Exception:
         return False
+
+
+def hash_session_token(token: str) -> str:
+    """Never persist raw bearer/session tokens in the database."""
+    return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
+
+
+def load_or_create_secret_key(secret_file: Path | None = None) -> bytes:
+    """Load SECRET_KEY from environment or a persisted local 0600 file."""
+    env_key = os.environ.get("SECRET_KEY", "").strip()
+    if env_key:
+        return env_key.encode("utf-8")
+    if secret_file is not None:
+        try:
+            if secret_file.is_file():
+                raw = secret_file.read_text(encoding="utf-8").strip()
+                if raw:
+                    return raw.encode("utf-8")
+            secret_file.parent.mkdir(parents=True, exist_ok=True)
+            generated = secrets.token_hex(32)
+            secret_file.write_text(generated, encoding="utf-8")
+            try:
+                os.chmod(secret_file, 0o600)
+            except Exception:
+                pass
+            return generated.encode("utf-8")
+        except Exception:
+            pass
+    return secrets.token_bytes(32)
+
+
+def redact_secret(text: str, secret: str) -> str:
+    """Remove an API key or sensitive token from log/error strings."""
+    out = str(text or "")
+    tok = (secret or "").strip()
+    if tok and len(tok) >= 6:
+        out = out.replace(tok, "[REDACTED]")
+    return out
 
 
 class AuthManager:
@@ -47,10 +89,12 @@ class AuthManager:
         lock: threading.Lock,
         session_days: int = 7,
         pg_store=None,
+        secret_file: Path | None = None,
     ) -> None:
         self._conn = conn
         self._lock = lock
         self._pg = pg_store
+        self._secret_key = load_or_create_secret_key(secret_file)
         self.session_ttl_sec = max(1, session_days) * 86400
         self._init_tables()
         self._seed_default_admin()
@@ -71,7 +115,6 @@ class AuthManager:
                 )
                 """
             )
-            # Backwards-compatible migration for existing users tables
             cols = {r[1] for r in self._conn.execute("PRAGMA table_info(users)").fetchall()}
             if "email_verified" not in cols:
                 self._conn.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1")
@@ -94,17 +137,52 @@ class AuthManager:
                 """
             )
             self._conn.execute("CREATE INDEX IF NOT EXISTS idx_otp_email_purpose ON otp_codes(email, purpose)")
+
             self._conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS sessions (
-                    token TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    expires_at REAL NOT NULL,
-                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                CREATE TABLE IF NOT EXISTS rate_limits (
+                    bucket_key TEXT NOT NULL,
+                    hit_ts REAL NOT NULL
                 )
                 """
             )
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_rate_limits_key_ts ON rate_limits(bucket_key, hit_ts)")
+
+            # Migrate legacy plaintext sessions(token, ...) -> hashed sessions(token_hash, ...)
+            sess_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(sessions)").fetchall()}
+            if sess_cols and "token_hash" not in sess_cols and "token" in sess_cols:
+                legacy_rows = self._conn.execute("SELECT token, user_id, created_at, expires_at FROM sessions").fetchall()
+                self._conn.execute(
+                    """
+                    CREATE TABLE sessions_v2 (
+                        token_hash TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        expires_at REAL NOT NULL,
+                        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                    )
+                    """
+                )
+                for lr in legacy_rows:
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO sessions_v2 (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                        (hash_session_token(lr["token"]), lr["user_id"], lr["created_at"], lr["expires_at"]),
+                    )
+                self._conn.execute("DROP TABLE sessions")
+                self._conn.execute("ALTER TABLE sessions_v2 RENAME TO sessions")
+            else:
+                self._conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sessions (
+                        token_hash TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        expires_at REAL NOT NULL,
+                        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                    )
+                    """
+                )
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)")
             self._conn.commit()
 
     def _seed_default_admin(self) -> None:
@@ -116,7 +194,44 @@ class AuthManager:
         admin_password = os.environ.get("ADMIN_PASSWORD", "admin1234").strip()
         admin_name = os.environ.get("ADMIN_NAME", "Admin").strip() or "Admin"
         self.create_user(admin_email, admin_password, name=admin_name, role="admin")
-        print(f"[auth] Seeded initial admin user: {admin_email} (set ADMIN_PASSWORD in .env for production)")
+        print(
+            f"[auth] Seeded initial admin user: {admin_email} (set ADMIN_PASSWORD in .env for production)",
+            flush=True,
+        )
+
+    # ── Persistent Rate Limiting ──────────────────────────────────────────────
+
+    def check_rate_limit(self, bucket_key: str, *, max_hits: int = 8, window_sec: int = 300) -> tuple[bool, int]:
+        """Returns (allowed, retry_after_seconds)."""
+        now = time.time()
+        cutoff = now - window_sec
+        with self._lock:
+            self._conn.execute("DELETE FROM rate_limits WHERE hit_ts < ?", (cutoff,))
+            rows = self._conn.execute(
+                "SELECT hit_ts FROM rate_limits WHERE bucket_key = ? AND hit_ts >= ? ORDER BY hit_ts ASC",
+                (bucket_key, cutoff),
+            ).fetchall()
+            self._conn.commit()
+        if len(rows) >= max_hits:
+            oldest = float(rows[0]["hit_ts"])
+            wait_sec = max(1, int(window_sec - (now - oldest)))
+            return False, wait_sec
+        return True, 0
+
+    def record_rate_hit(self, bucket_key: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO rate_limits (bucket_key, hit_ts) VALUES (?, ?)",
+                (bucket_key, time.time()),
+            )
+            self._conn.commit()
+
+    def clear_rate_limit(self, bucket_key: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM rate_limits WHERE bucket_key = ?", (bucket_key,))
+            self._conn.commit()
+
+    # ── Users ─────────────────────────────────────────────────────────────────
 
     def create_user(
         self,
@@ -151,7 +266,7 @@ class AuthManager:
                 self._conn.commit()
         except sqlite3.IntegrityError as exc:
             raise ValueError("An account with this email already exists.") from exc
-        if self._pg:
+        if self._pg and self._pg.enabled:
             self._pg.upsert_user({
                 "id": uid,
                 "email": clean_email,
@@ -224,7 +339,7 @@ class AuthManager:
         with self._lock:
             self._conn.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now, row["id"]))
             self._conn.commit()
-        if self._pg:
+        if self._pg and self._pg.enabled:
             self._pg.upsert_user({
                 "id": row["id"],
                 "email": row["email"],
@@ -245,11 +360,11 @@ class AuthManager:
             "last_login_at": now,
         }
 
-    # ── 6-Digit OTP Verification & Password Reset ─────────────────────────────
+    # ── 6-Digit OTP Verification & Password Reset (HMAC-SHA256 peppered) ─────
 
     def _hash_otp(self, email: str, purpose: str, code: str) -> str:
         payload = f"{email.strip().lower()}:{purpose}:{code.strip()}".encode("utf-8")
-        return hashlib.sha256(payload).hexdigest()
+        return hmac.new(self._secret_key, payload, hashlib.sha256).hexdigest()
 
     def issue_otp(
         self,
@@ -258,7 +373,7 @@ class AuthManager:
         expire_minutes: int = 10,
         cooldown_sec: int = 30,
     ) -> tuple[str, dict]:
-        """Generate & store a hashed 6-digit OTP for an existing user. Enforces resend cooldown."""
+        """Generate & store an HMAC-hashed 6-digit OTP for an existing user. Enforces resend cooldown."""
         clean_email = (email or "").strip().lower()
         with self._lock:
             user = self._conn.execute(
@@ -280,7 +395,6 @@ class AuthManager:
                 wait_s = max(1, int(cooldown_sec - (now_ts - float(recent["created_at"]))))
                 raise RuntimeError(f"Please wait {wait_s}s before requesting a new code.")
 
-            # Invalidate previous active OTPs for same email+purpose
             self._conn.execute(
                 "UPDATE otp_codes SET consumed_at = ? WHERE email = ? AND purpose = ? AND consumed_at IS NULL",
                 (now_ts, clean_email, purpose),
@@ -300,7 +414,7 @@ class AuthManager:
         return code, dict(user)
 
     def verify_otp(self, email: str, code: str, purpose: str = "verify") -> dict:
-        """Verify hashed 6-digit OTP, enforce expiry & attempt cap, and mark user verified when purpose='verify'."""
+        """Verify HMAC-hashed 6-digit OTP, enforce expiry & attempt cap."""
         clean_email = (email or "").strip().lower()
         clean_code = re.sub(r"\D+", "", code or "")
         if len(clean_code) != 6:
@@ -334,9 +448,10 @@ class AuthManager:
                 self._conn.execute("UPDATE otp_codes SET attempts = ? WHERE id = ?", (new_attempts, row["id"]))
                 self._conn.commit()
                 left = max(0, int(row["max_attempts"]) - new_attempts)
-                raise ValueError(f"Incorrect code. {left} attempt(s) remaining." if left else "Too many wrong attempts. Request a new code.")
+                raise ValueError(
+                    f"Incorrect code. {left} attempt(s) remaining." if left else "Too many wrong attempts. Request a new code."
+                )
 
-            # Mark OTP consumed
             self._conn.execute("UPDATE otp_codes SET consumed_at = ? WHERE id = ?", (now_ts, row["id"]))
             if purpose == "verify":
                 now_iso = utc_now_iso()
@@ -345,12 +460,11 @@ class AuthManager:
                     (now_iso, row["user_id"]),
                 )
             self._conn.commit()
-
             user_row = self._conn.execute("SELECT * FROM users WHERE id = ?", (row["user_id"],)).fetchone()
 
         if not user_row:
             raise ValueError("Account no longer exists.")
-        if self._pg:
+        if self._pg and self._pg.enabled:
             ud = dict(user_row)
             ud["email_verified"] = bool(ud.get("email_verified", 1))
             self._pg.upsert_user(ud)
@@ -366,42 +480,48 @@ class AuthManager:
                 "UPDATE users SET password_hash = ?, email_verified = 1, last_login_at = ? WHERE id = ?",
                 (pw_hash, now_iso, user_id),
             )
-            # Revoke existing sessions on password reset
             self._conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
             self._conn.commit()
             user_row = self._conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-        if user_row and self._pg:
+        if user_row and self._pg and self._pg.enabled:
             ud = dict(user_row)
             ud["email_verified"] = True
             self._pg.upsert_user(ud)
+            self._pg.delete_user_sessions(user_id)
         return self.get_user_by_id(user_id) or {}
 
+    # ── Hashed Sessions ───────────────────────────────────────────────────────
+
     def create_session(self, user_id: str, ttl_seconds: int | None = None) -> str:
-        token = secrets.token_urlsafe(32)
+        raw_token = secrets.token_urlsafe(32)
+        tok_hash = hash_session_token(raw_token)
         now = utc_now_iso()
         ttl = int(ttl_seconds) if ttl_seconds and ttl_seconds > 0 else self.session_ttl_sec
         expires = time.time() + ttl
         with self._lock:
             self._conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (time.time(),))
             self._conn.execute(
-                "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-                (token, user_id, now, expires),
+                "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (tok_hash, user_id, now, expires),
             )
             self._conn.commit()
-        return token
+        if self._pg and self._pg.enabled:
+            self._pg.upsert_session(tok_hash, user_id, now, expires)
+        return raw_token
 
     def get_user_from_session(self, token: str | None) -> dict | None:
         if not token:
             return None
+        tok_hash = hash_session_token(token)
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT u.id, u.email, u.name, u.role, u.created_at, u.last_login_at, s.expires_at
+                SELECT u.id, u.email, u.name, u.role, u.email_verified, u.created_at, u.last_login_at, s.expires_at
                 FROM sessions s
                 JOIN users u ON u.id = s.user_id
-                WHERE s.token = ?
+                WHERE s.token_hash = ?
                 """,
-                (token,),
+                (tok_hash,),
             ).fetchone()
         if not row:
             return None
@@ -413,6 +533,7 @@ class AuthManager:
             "email": row["email"],
             "name": row["name"],
             "role": row["role"],
+            "email_verified": bool(row["email_verified"]),
             "created_at": row["created_at"],
             "last_login_at": row["last_login_at"],
         }
@@ -420,16 +541,19 @@ class AuthManager:
     def delete_session(self, token: str | None) -> None:
         if not token:
             return
+        tok_hash = hash_session_token(token)
         with self._lock:
-            self._conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+            self._conn.execute("DELETE FROM sessions WHERE token_hash = ?", (tok_hash,))
             self._conn.commit()
+        if self._pg and self._pg.enabled:
+            self._pg.delete_session(tok_hash)
 
     def list_users_with_stats(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
                 """
                 SELECT
-                    u.id, u.email, u.name, u.role, u.created_at, u.last_login_at,
+                    u.id, u.email, u.name, u.role, u.email_verified, u.created_at, u.last_login_at,
                     COUNT(j.id) AS total_videos,
                     SUM(CASE WHEN j.status = 'completed' THEN 1 ELSE 0 END) AS completed_videos,
                     COALESCE(SUM(j.ai_tokens_used), 0) AS total_tokens,
@@ -445,6 +569,7 @@ class AuthManager:
         out = []
         for r in rows:
             d = dict(r)
+            d["email_verified"] = bool(d.get("email_verified", 1))
             d["total_cost_usd"] = round(float(d.get("total_cost_usd") or 0.0), 6)
             d["total_silence_saved_sec"] = round(float(d.get("total_silence_saved_sec") or 0.0), 1)
             out.append(d)
@@ -456,7 +581,7 @@ class AuthManager:
             cur = self._conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
             self._conn.commit()
             deleted = cur.rowcount > 0
-        if deleted and self._pg:
+        if deleted and self._pg and self._pg.enabled:
             self._pg.delete_user(user_id)
         return deleted
 

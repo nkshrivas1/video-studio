@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Timeline Editor — Video Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="page-shell editor-shell">
+    <header class="topbar">
+      <div class="nav-left">
+        <a href="/" class="brand brand-link">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span class="brand-name">Video Studio</span>
+        </a>
+        <nav class="nav-tabs" aria-label="Primary">
+          <a href="/" class="nav-tab">Studio</a>
+          <a href="/editor" class="nav-tab is-active">Editor</a>
+          <a href="/dashboard" class="nav-tab">Analytics</a>
+        </nav>
+      </div>
+      <div class="topbar-meta">
+        <span id="saveStateBadge" class="status-pill status-ok">0 AI credits to edit</span>
+        <span id="cacheBadge" class="status-pill status-neutral">Cache: --</span>
+        <button id="undoBtn" type="button" class="ghost-btn" title="Undo (Ctrl/Cmd+Z)" disabled>Undo</button>
+        <button id="redoBtn" type="button" class="ghost-btn" title="Redo (Ctrl/Cmd+Shift+Z)" disabled>Redo</button>
+        <button id="previewBtn" type="button" class="ghost-btn">Fast Preview</button>
+        <button id="exportBtn" type="button" class="primary-btn editor-export-btn">Export MP4</button>
+      </div>
+    </header>
+
+    <!-- Composition Picker Bar -->
+    <section class="card editor-toolbar" aria-label="Composition controls">
+      <div class="editor-toolbar-left">
+        <select id="compSelect" aria-label="Select composition"></select>
+        <button id="newCompBtn" type="button" class="ghost-btn">+ New</button>
+        <input id="compTitleInput" type="text" placeholder="Composition title" maxlength="100" />
+      </div>
+      <div class="editor-toolbar-right">
+        <label class="inline-label" for="rendererSelect">Engine</label>
+        <select id="rendererSelect">
+          <option value="pillow">Pillow (CPU)</option>
+          <option value="hyperframes">HyperFrames</option>
+        </select>
+        <label class="inline-label" for="themeBgInput">BG</label>
+        <input id="themeBgInput" type="color" value="#F3F4F7" title="Canvas background color" />
+        <label class="inline-label" for="themeAccentInput">Accent</label>
+        <input id="themeAccentInput" type="color" value="#FF5500" title="Theme accent color" />
+        <button id="deleteCompBtn" type="button" class="ghost-btn danger">Delete</button>
+      </div>
+    </section>
+
+    <!-- Stage + Inspector -->
+    <main class="editor-workspace">
+      <section class="card editor-stage-card">
+        <div class="stage-head">
+          <span id="stageMeta" class="subtitle">Select a scene or click Fast Preview to render only changed scenes.</span>
+          <a id="downloadExportLink" class="ghost-btn" hidden download>Download MP4</a>
+        </div>
+        <div class="stage-canvas-wrap">
+          <video id="previewVideo" controls playsinline hidden></video>
+          <img id="sceneThumbPreview" alt="Selected scene preview" hidden />
+          <div id="stagePlaceholder" class="stage-placeholder">
+            <p>Load or create a composition to preview scenes with zero AI calls.</p>
+          </div>
+        </div>
+        <div id="renderStatsBar" class="render-stats-bar" hidden></div>
+      </section>
+
+      <aside class="card editor-inspector" aria-label="Inspector">
+        <div class="inspector-head">
+          <h2 id="inspectorTitle">Inspector</h2>
+          <span id="inspectorSub" class="subtitle">Select a timeline item</span>
+        </div>
+        <div id="inspectorEmpty" class="empty-state">Click any clip, graphic, or subtitle on the timeline below to edit text, timing, position, scale, color, and animation.</div>
+
+        <!-- Scene Inspector -->
+        <form id="sceneInspector" class="inspector-form" hidden>
+          <div class="control">
+            <label for="scType">Scene Type</label>
+            <select id="scType">
+              <option value="kinetic_title">Kinetic Title</option>
+              <option value="callout_card">Callout Card</option>
+              <option value="metric_pulse">Metric Pulse</option>
+              <option value="checklist_card">Checklist Card</option>
+              <option value="product_reveal">Product Reveal</option>
+              <option value="infographic_bar">Infographic Bars</option>
+              <option value="cinematic_caption">Cinematic Caption</option>
+              <option value="lower_third">Lower Third</option>
+            </select>
+          </div>
+          <div class="control">
+            <label for="scHeadline">Headline / Text</label>
+            <input id="scHeadline" type="text" maxlength="200" />
+          </div>
+          <div class="control">
+            <label for="scSubtext">Subtext (optional)</label>
+            <input id="scSubtext" type="text" maxlength="220" />
+          </div>
+          <div class="control">
+            <label for="scMetric">Metric Value (e.g. 3 Checks, 70%)</label>
+            <input id="scMetric" type="text" maxlength="48" />
+          </div>
+          <div class="control">
+            <label for="scItems">Checklist Items (one per line)</label>
+            <textarea id="scItems" rows="3" placeholder="Step 1&#10;Step 2&#10;Step 3"></textarea>
+          </div>
+          <div class="inspector-grid-2">
+            <div class="control">
+              <label for="scStart">Start (s)</label>
+              <input id="scStart" type="number" step="0.1" min="0" />
+            </div>
+            <div class="control">
+              <label for="scEnd">End (s)</label>
+              <input id="scEnd" type="number" step="0.1" min="0.5" />
+            </div>
+            <div class="control">
+              <label for="scX">Pos X (0–1)</label>
+              <input id="scX" type="number" step="0.02" min="0" max="1" />
+            </div>
+            <div class="control">
+              <label for="scY">Pos Y (0–1)</label>
+              <input id="scY" type="number" step="0.02" min="0" max="1" />
+            </div>
+            <div class="control">
+              <label for="scScale">Scale</label>
+              <input id="scScale" type="number" step="0.05" min="0.4" max="2.5" />
+            </div>
+            <div class="control">
+              <label for="scOpacity">Opacity</label>
+              <input id="scOpacity" type="number" step="0.05" min="0" max="1" />
+            </div>
+          </div>
+          <div class="inspector-grid-2">
+            <div class="control">
+              <label for="scEnter">Enter Animation</label>
+              <select id="scEnter">
+                <option value="slide_up">Slide Up</option>
+                <option value="fade">Fade</option>
+                <option value="slide_left">Slide Left</option>
+                <option value="scale_pop">Scale Pop</option>
+                <option value="morph_pip">Morph PiP</option>
+                <option value="none">None</option>
+              </select>
+            </div>
+            <div class="control">
+              <label for="scEasing">Easing</label>
+              <select id="scEasing">
+                <option value="ease_out_expo">Ease Out Expo</option>
+                <option value="ease_out_cubic">Ease Out Cubic</option>
+                <option value="ease_in_out_cubic">Ease In-Out</option>
+                <option value="spring">Spring</option>
+                <option value="linear">Linear</option>
+              </select>
+            </div>
+          </div>
+          <div class="inspector-colors">
+            <label>Text <input id="scColor" type="color" value="#11151C" /></label>
+            <label>Accent <input id="scAccent" type="color" value="#FF5500" /></label>
+            <label>BG <input id="scBg" type="color" value="#FFFFFF" /></label>
+          </div>
+          <label class="switch-label">
+            <input id="scEnabled" type="checkbox" checked />
+            <span>Scene enabled</span>
+          </label>
+          <div class="inspector-actions">
+            <button id="scMoveUpBtn" type="button" class="ghost-btn">Earlier</button>
+            <button id="scMoveDownBtn" type="button" class="ghost-btn">Later</button>
+            <button id="scDupBtn" type="button" class="ghost-btn">Duplicate</button>
+            <button id="scDelBtn" type="button" class="ghost-btn danger">Delete</button>
+          </div>
+        </form>
+
+        <!-- Subtitle Inspector -->
+        <form id="subInspector" class="inspector-form" hidden>
+          <div class="control">
+            <label for="subText">Subtitle Text</label>
+            <textarea id="subText" rows="3"></textarea>
+          </div>
+          <div class="inspector-grid-2">
+            <div class="control">
+              <label for="subStart">Start (s)</label>
+              <input id="subStart" type="number" step="0.1" min="0" />
+            </div>
+            <div class="control">
+              <label for="subEnd">End (s)</label>
+              <input id="subEnd" type="number" step="0.1" min="0.4" />
+            </div>
+          </div>
+          <div class="inspector-actions">
+            <button id="subDelBtn" type="button" class="ghost-btn danger">Delete Subtitle</button>
+          </div>
+        </form>
+      </aside>
+    </main>
+
+    <!-- Multi-Track Timeline -->
+    <section class="card editor-timeline-card" aria-label="Multi-track timeline">
+      <div class="timeline-head">
+        <div class="timeline-add-group">
+          <select id="addSceneType">
+            <option value="kinetic_title">Kinetic Title</option>
+            <option value="callout_card">Callout Card</option>
+            <option value="metric_pulse">Metric Pulse</option>
+            <option value="checklist_card">Checklist Card</option>
+            <option value="product_reveal">Product Reveal</option>
+            <option value="infographic_bar">Infographic Bars</option>
+            <option value="cinematic_caption">Cinematic Caption</option>
+            <option value="lower_third">Lower Third</option>
+          </select>
+          <button id="addSceneBtn" type="button" class="ghost-btn">+ Add Scene</button>
+          <button id="addSubBtn" type="button" class="ghost-btn">+ Add Subtitle</button>
+        </div>
+        <span id="timelineHint" class="subtitle">Drag clips horizontally to adjust timing &middot; Drag onto another track to move layers</span>
+      </div>
+      <div id="timelineRuler" class="timeline-ruler"></div>
+      <div id="timelineTracks" class="timeline-tracks"></div>
+    </section>
+  </div>
+  <script src="/static/editor.js"></script>
+</body>
+</html>

@@ -1866,3 +1866,49 @@ progress::-moz-progress-bar {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+
+/* ── Visual Timeline Editor (/editor) ─────────────────────────────────────── */
+.editor-shell { max-width: 1420px; }
+.editor-export-btn { padding: 8px 16px; font-size: 0.85rem; }
+.editor-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; margin-bottom: 14px; }
+.editor-toolbar-left, .editor-toolbar-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.editor-toolbar select, .editor-toolbar input[type="text"] { height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border, #e2e4ea); font-size: 0.88rem; background: #fff; color: #11151c; }
+.editor-toolbar input[type="color"] { width: 30px; height: 30px; border: none; background: transparent; cursor: pointer; padding: 0; }
+.inline-label { font-size: 0.78rem; font-weight: 600; color: #646b78; margin-left: 4px; }
+.editor-workspace { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.85fr); gap: 14px; margin-bottom: 14px; }
+@media (max-width: 960px) { .editor-workspace { grid-template-columns: 1fr; } }
+.editor-stage-card { display: flex; flex-direction: column; gap: 10px; padding: 16px; }
+.stage-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.stage-canvas-wrap { background: #11151c; border-radius: 12px; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.stage-canvas-wrap video, .stage-canvas-wrap img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.stage-placeholder { color: #cbd5e1; font-size: 0.92rem; text-align: center; padding: 24px; }
+.render-stats-bar { font-size: 0.82rem; color: #0f172a; background: #f1f5f9; border-radius: 8px; padding: 8px 12px; }
+.editor-inspector { padding: 16px; max-height: 520px; overflow-y: auto; }
+.inspector-head { margin-bottom: 10px; }
+.inspector-head h2 { margin: 0; font-size: 1rem; }
+.inspector-form { display: flex; flex-direction: column; gap: 10px; }
+.inspector-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.inspector-colors { display: flex; align-items: center; gap: 12px; font-size: 0.8rem; color: #475569; }
+.inspector-colors label { display: inline-flex; align-items: center; gap: 4px; }
+.inspector-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; }
+.editor-timeline-card { padding: 14px 16px; overflow-x: auto; }
+.timeline-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.timeline-add-group { display: flex; align-items: center; gap: 8px; }
+.timeline-add-group select { height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border, #e2e4ea); font-size: 0.85rem; }
+.timeline-ruler { margin-left: 140px; height: 22px; position: relative; border-bottom: 1px solid #e2e4ea; overflow: hidden; }
+.ruler-inner { position: relative; height: 100%; }
+.ruler-tick { position: absolute; top: 2px; font-size: 0.72rem; color: #646b78; border-left: 1px solid #cbd5e1; padding-left: 3px; }
+.timeline-tracks { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.timeline-row { display: flex; align-items: stretch; min-height: 40px; }
+.timeline-track-label { flex: 0 0 140px; font-size: 0.78rem; font-weight: 700; color: #334155; display: flex; align-items: center; padding: 0 8px; background: #f8fafc; border-radius: 6px 0 0 6px; border: 1px solid #e2e8f0; border-right: none; }
+.timeline-lane { position: relative; flex: 1 0 auto; min-height: 40px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 0 6px 6px 0; }
+.timeline-lane.is-drop-target { background: #fff7ed; border-color: #ff5500; }
+.timeline-clip { position: absolute; top: 4px; height: 30px; border-radius: 6px; border: 1px solid transparent; padding: 0 8px; font-size: 0.76rem; font-weight: 600; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; color: #fff; }
+.timeline-clip.clip-video { background: #334155; }
+.timeline-clip.clip-graphic { background: #ff5500; }
+.timeline-clip.clip-text { background: #0284c7; }
+.timeline-clip.clip-sub { background: #059669; }
+.timeline-clip.clip-audio { background: #7c3aed; }
+.timeline-clip.is-disabled { opacity: 0.4; }
+.timeline-clip.is-selected { outline: 2px solid #09090b; outline-offset: 1px; }

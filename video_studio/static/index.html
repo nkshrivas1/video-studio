@@ -16,10 +16,12 @@
         </a>
         <nav class="nav-tabs" aria-label="Primary">
           <a href="/" class="nav-tab is-active">Studio</a>
+          <a href="/editor" class="nav-tab">Editor</a>
           <a href="/dashboard" class="nav-tab">Analytics</a>
         </nav>
       </div>
       <div class="topbar-meta">
+        <span id="queueBadge" class="status-pill status-neutral">Queue: Ready</span>
         <span id="ffmpegBadge" class="status-pill status-neutral">Checking engine...</span>
         <span id="currentUserBadge" class="status-pill status-neutral" hidden></span>
         <button id="logoutBtn" class="ghost-btn" type="button" hidden>Logout</button>
@@ -211,6 +213,7 @@
                 <label for="aiProviderSelect">AI Transcript Director (retakes &amp; exact graphics)</label>
                 <select id="aiProviderSelect" name="ai_provider">
                   <option value="off" selected>Local Rules (0 AI credits)</option>
+                  <option value="ollama">Ollama Local LLM ($0 cost)</option>
                   <option value="gemini">Gemini Flash (transcript only, tiny cost)</option>
                   <option value="openai">OpenAI GPT-4o-mini (transcript only, tiny cost)</option>
                 </select>

@@ -18,6 +18,7 @@ import json
 import re
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +26,10 @@ from typing import Callable
 
 from auto_editor import render_auto_edit
 from motion_graphics import list_broll_categories, list_themes, resolve_styles_dir
+
+
+class JobCancelledError(RuntimeError):
+    """Raised when a running render is cooperatively cancelled."""
 
 FORMAT_PRESETS: dict[str, dict] = {
     "9:16": {"label": "Vertical Shorts / Reels", "width": 1080, "height": 1920, "ratio": "9:16"},
@@ -304,6 +309,7 @@ def _run_ffmpeg_with_progress(
     cmd: list[str],
     clip_duration: float,
     on_progress: Callable[[float], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> None:
     full_cmd = cmd[:1] + ["-progress", "pipe:1", "-nostats"] + cmd[1:]
     proc = subprocess.Popen(
@@ -318,6 +324,10 @@ def _run_ffmpeg_with_progress(
 
     denom = max(clip_duration, 0.1)
     for line in proc.stdout:
+        if cancel_event is not None and cancel_event.is_set():
+            proc.kill()
+            proc.wait(timeout=3)
+            raise JobCancelledError("Job cancelled while rendering.")
         line = line.strip()
         if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
             raw_val = line.split("=", 1)[1].strip()
@@ -342,6 +352,7 @@ def render_clip(
     has_audio: bool,
     options: ProcessOptions,
     on_progress: Callable[[float], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     clip_duration = round(max(0.5, end_t - start_t), 2)
     q = QUALITY_PRESETS.get(options.quality, QUALITY_PRESETS["balanced"])
@@ -384,7 +395,7 @@ def render_clip(
             cmd += ["-an"]
         cmd += ["-movflags", "+faststart", str(dst)]
 
-    _run_ffmpeg_with_progress(cmd, clip_duration, on_progress=on_progress)
+    _run_ffmpeg_with_progress(cmd, clip_duration, on_progress=on_progress, cancel_event=cancel_event)
 
     preset = FORMAT_PRESETS.get(options.output_format, FORMAT_PRESETS["9:16"])
     out_meta = probe_video(dst)
@@ -413,6 +424,7 @@ def process_video_job(
     ai_api_key: str = "",
     custom_theme: dict | None = None,
     style_prompt: str = "",
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     def report(pct: float, stage: str) -> None:
         if on_progress:
@@ -464,6 +476,7 @@ def process_video_job(
             style_prompt=style_prompt,
             edit_prompt=options.edit_prompt,
             on_progress=on_progress,
+            cancel_event=cancel_event,
         )
         out_meta = probe_video(out_path)
         size_bytes = out_path.stat().st_size
@@ -550,6 +563,7 @@ def process_video_job(
             has_audio=meta["has_audio"],
             options=options,
             on_progress=_clip_cb,
+            cancel_event=cancel_event,
         )
         info["index"] = idx
         outputs.append(info)

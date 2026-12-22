@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Callable
@@ -591,6 +592,7 @@ def render_auto_edit(
     style_prompt: str = "",
     edit_prompt: str = "",
     on_progress: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     def report(pct: float, stage: str) -> None:
         if on_progress:
@@ -769,6 +771,8 @@ def render_auto_edit(
 
         try:
             while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeError("Job cancelled while compositing frames.")
                 raw = cam_reader.stdout.read(frame_bytes) if cam_reader.stdout else b""
                 if len(raw) < frame_bytes:
                     break
@@ -926,6 +930,41 @@ def render_auto_edit(
             audio_bitrate=audio_bitrate,
         )
 
+    # Build an engine-independent reusable Composition JSON so the user can edit/re-render with 0 AI calls
+    composition_dict: dict | None = None
+    try:
+        from motion_graphics import THEMES, build_theme_dict_from_custom
+        from scene_schema import legacy_events_to_composition
+
+        theme_dict = (
+            build_theme_dict_from_custom(custom_theme)
+            if custom_theme
+            else dict(THEMES.get(theme_id) or next(iter(THEMES.values())))
+        )
+        theme_dict["id"] = theme_id
+        comp = legacy_events_to_composition(
+            title=(headline or Path(src).stem).replace("_", " ").strip()[:80],
+            width=tw,
+            height=th,
+            fps=fps,
+            duration_sec=edited_dur,
+            theme_dict=theme_dict,
+            events=events,
+            transcript=transcript,
+            sfx_events=sfx_events,
+            source_name=Path(src).name,
+            renderer_backend="pillow",
+            metadata={
+                "orig_duration_sec": round(orig_dur, 2),
+                "retakes_removed": len(retake_cuts),
+                "silence_removed_sec": round(max(0.0, orig_dur - edited_dur), 2),
+                "ai_provider": ai_meta.get("provider", "local"),
+            },
+        )
+        composition_dict = comp.model_dump()
+    except Exception as exc:
+        print(f"[auto_editor] Composition export skipped: {exc}", flush=True)
+
     elapsed = round(time.time() - t0, 2)
     return {
         "segments_kept": len(segments),
@@ -947,5 +986,6 @@ def render_auto_edit(
         "ai_tokens_used": total_ai_tokens,
         "edit_prompt": (edit_prompt or "").strip(),
         "beat_table": beat_table,
+        "composition": composition_dict,
         "elapsed_sec": elapsed,
     }

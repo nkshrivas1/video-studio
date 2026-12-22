@@ -13,9 +13,11 @@
     selectedTheme: "d01_braun_swiss_orange",
     builtinThemes: [],
     customThemes: [],
+    s3Enabled: false,
   };
 
   const els = {
+    queueBadge: document.getElementById("queueBadge"),
     ffmpegBadge: document.getElementById("ffmpegBadge"),
     currentUserBadge: document.getElementById("currentUserBadge"),
     logoutBtn: document.getElementById("logoutBtn"),
@@ -160,7 +162,7 @@
     els.customTrimControls.hidden = modeVal !== "custom_trim";
 
     const prov = els.aiProviderSelect.value;
-    if (prov === "off") {
+    if (prov === "off" || prov === "ollama") {
       els.aiKeyControl.hidden = true;
     } else {
       els.aiKeyControl.hidden = false;
@@ -339,13 +341,16 @@
       if (job.status === "queued" || job.status === "processing") {
         const wrap = el("div", "job-progress-wrap");
         const head = el("div", "progress-head");
+        const stageText = (job.status === "queued" && job.queue_position)
+          ? `Waiting in queue · Position #${job.queue_position}`
+          : (job.stage || "Processing...");
         head.append(
-          el("span", "", job.stage || "Processing..."),
+          el("span", "", stageText),
           el("span", "", `${Math.round(job.progress || 0)}%`)
         );
         const bar = document.createElement("progress");
         bar.max = 100;
-        bar.value = Math.max(2, Math.round(job.progress || 0));
+        bar.value = job.status === "queued" ? 4 : Math.max(2, Math.round(job.progress || 0));
         wrap.append(head, bar);
         item.appendChild(wrap);
       }
@@ -456,6 +461,11 @@
         : "0 AI credits used";
       footer.appendChild(el("span", "job-credits", creditLabel));
       const actions = el("div", "job-actions");
+      if (job.composition_id) {
+        const editLink = el("a", "ghost-btn", "Open in Editor");
+        editLink.href = `/editor?id=${encodeURIComponent(job.composition_id)}`;
+        actions.appendChild(editLink);
+      }
       if (job.status === "completed" && !job.media_purged && job.result && job.result.edit_summary && job.result.edit_summary.srt_file) {
         const srtName = job.result.edit_summary.srt_file;
         const srtLink = el("a", "ghost-btn", "Download SRT");
@@ -467,6 +477,12 @@
         const zipLink = el("a", "ghost-btn", "Download ZIP");
         zipLink.href = withTokenParam(`/api/jobs/${encodeURIComponent(job.id)}/zip`);
         actions.appendChild(zipLink);
+      }
+      if (job.status === "queued" || job.status === "processing") {
+        const cancelBtn = el("button", "ghost-btn danger", job.status === "processing" ? "Stop" : "Cancel");
+        cancelBtn.type = "button";
+        cancelBtn.addEventListener("click", () => cancelQueuedJob(job.id));
+        actions.appendChild(cancelBtn);
       }
       if (job.status === "completed" && !job.media_purged) {
         const purgeBtn = el("button", "ghost-btn", "Clear File");
@@ -507,91 +523,12 @@
     state.maxUploadMb = cfg.max_upload_mb || 4096;
     state.authRequired = false;
     state.serverAiProviders = cfg.server_ai_providers || { gemini: false, openai: false };
+    state.s3Enabled = Boolean(cfg.s3 && cfg.s3.enabled);
     els.maxUploadLabel.textContent = String(state.maxUploadMb);
     els.retentionLabel.textContent = String(cfg.file_retention_minutes || 15);
     els.tokenBtn.hidden = true;
+    if (cfg.queue) updateQueueBadge(cfg.queue);
     if (state.aiKey) els.aiApiKeyInput.value = state.aiKey;
-    // Custom style builder modal bindings
-  els.openStyleModalBtn.addEventListener("click", () => {
-    els.styleError.hidden = true;
-    updateStylePreview();
-    els.styleDialog.showModal();
-  });
-  els.styleCloseBtn.addEventListener("click", () => els.styleDialog.close());
-  els.styleCancelBtn.addEventListener("click", () => els.styleDialog.close());
-  [els.stBg, els.stCard, els.stInk, els.stAccent, els.stGrid, els.stCardLook].forEach((node) => {
-    node.addEventListener("input", updateStylePreview);
-    node.addEventListener("change", updateStylePreview);
-  });
-
-  els.stRefImage.addEventListener("change", () => {
-    els.extractPaletteBtn.disabled = !(els.stRefImage.files && els.stRefImage.files[0]);
-  });
-
-  els.extractPaletteBtn.addEventListener("click", async () => {
-    const f = els.stRefImage.files && els.stRefImage.files[0];
-    if (!f) return;
-    els.extractPaletteBtn.disabled = true;
-    els.extractPaletteBtn.textContent = "Reading...";
-    const fd = new FormData();
-    fd.append("ref_image", f);
-    try {
-      const res = await fetch("/api/styles/extract-palette", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok) {
-        els.styleError.textContent = data.detail || "Could not extract colors.";
-        els.styleError.hidden = false;
-      } else {
-        els.styleError.hidden = true;
-        els.stBg.value = data.bg_color;
-        els.stCard.value = data.card_color;
-        els.stInk.value = data.ink_color;
-        els.stAccent.value = data.accent_color;
-        updateStylePreview();
-      }
-    } catch {
-      els.styleError.textContent = "Network error extracting colors.";
-      els.styleError.hidden = false;
-    } finally {
-      els.extractPaletteBtn.disabled = false;
-      els.extractPaletteBtn.textContent = "Extract Colors";
-    }
-  });
-
-  els.styleForm.addEventListener("submit", async (evt) => {
-    evt.preventDefault();
-    els.styleError.hidden = true;
-    const fd = new FormData(els.styleForm);
-    if (!(fd.get("name") || "").trim()) {
-      els.styleError.textContent = "Enter a name for your custom style.";
-      els.styleError.hidden = false;
-      return;
-    }
-    els.styleSaveBtn.disabled = true;
-    els.styleSaveBtn.textContent = "Saving...";
-    try {
-      const res = await fetch("/api/styles", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok) {
-        els.styleError.textContent = data.detail || "Could not save style.";
-        els.styleError.hidden = false;
-        return;
-      }
-      state.selectedTheme = data.style.id;
-      els.styleForm.reset();
-      els.extractPaletteBtn.disabled = true;
-      els.styleDialog.close();
-      await fetchStyles();
-    } catch {
-      els.styleError.textContent = "Network error saving style.";
-      els.styleError.hidden = false;
-    } finally {
-      els.styleSaveBtn.disabled = false;
-      els.styleSaveBtn.textContent = "Save Style";
-    }
-  });
-
-  syncConditionalControls();
 
     if (cfg.ffmpeg && cfg.ffmpeg.available) {
       els.ffmpegBadge.textContent = cfg.styles_assets_available ? "FFmpeg + Styles Ready" : "FFmpeg Ready";
@@ -609,6 +546,42 @@
     }
   }
 
+  function updateQueueBadge(q) {
+    if (!els.queueBadge || !q) return;
+    const act = q.active_workers || 0;
+    const wait = q.queued_jobs || 0;
+    const maxW = q.max_concurrent_jobs || 1;
+    const maxQ = q.max_queue_size || 20;
+    const s3Tag = q.s3_enabled ? " · S3" : "";
+    if (q.queue_full) {
+      els.queueBadge.textContent = `Queue Full (${wait}/${maxQ})${s3Tag}`;
+      els.queueBadge.className = "status-pill status-err";
+    } else if (act > 0 || wait > 0) {
+      els.queueBadge.textContent = `Queue: ${act}/${maxW} active · ${wait} waiting${s3Tag}`;
+      els.queueBadge.className = "status-pill status-neutral";
+    } else {
+      els.queueBadge.textContent = `Queue: Ready${s3Tag}`;
+      els.queueBadge.className = "status-pill status-ok";
+    }
+  }
+
+  async function fetchQueueStatus() {
+    try {
+      const res = await fetch("/api/queue");
+      if (res.ok) updateQueueBadge(await res.json());
+    } catch {
+      // ignore
+    }
+  }
+
+  async function cancelQueuedJob(jobId) {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+    if (res.ok) {
+      fetchJobs();
+      fetchQueueStatus();
+    }
+  }
+
   async function fetchJobs() {
     try {
       const res = await fetch("/api/jobs", { headers: authHeaders() });
@@ -620,9 +593,10 @@
       const data = await res.json();
       const jobs = data.jobs || [];
       renderJobs(jobs);
+      fetchQueueStatus();
 
       const hasActive = jobs.some((j) => j.status === "queued" || j.status === "processing");
-      schedulePolling(hasActive ? 1200 : 8000);
+      schedulePolling(hasActive ? 1500 : 8000);
     } catch {
       schedulePolling(5000);
     }
@@ -664,7 +638,75 @@
     }
   }
 
+  async function uploadJobViaS3(file, formData) {
+    els.submitBtn.disabled = true;
+    els.uploadProgressWrap.hidden = false;
+    els.uploadLabel.textContent = "Preparing direct S3 upload...";
+    els.uploadPct.textContent = "0%";
+    els.uploadBar.value = 0;
+
+    try {
+      const pfd = new FormData();
+      pfd.append("filename", file.name);
+      pfd.append("content_type", file.type || "video/mp4");
+      pfd.append("size_bytes", String(file.size));
+      const pRes = await fetch("/api/uploads/presign", { method: "POST", body: pfd });
+      const pData = await pRes.json();
+      if (!pRes.ok) {
+        showError(pData.detail || "Could not start S3 upload.");
+        els.submitBtn.disabled = false;
+        els.uploadProgressWrap.hidden = true;
+        return;
+      }
+
+      // Upload bytes directly from browser -> Amazon S3 (0 bytes touch EC2!)
+      els.uploadLabel.textContent = "Uploading directly to S3...";
+      await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("PUT", pData.upload_url);
+        xhr.setRequestHeader("Content-Type", pData.content_type || "video/mp4");
+        xhr.upload.onprogress = (evt) => {
+          if (!evt.lengthComputable) return;
+          const pct = Math.round((evt.loaded / evt.total) * 100);
+          els.uploadBar.value = pct;
+          els.uploadPct.textContent = `${pct}%`;
+        };
+        xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`S3 upload HTTP ${xhr.status}`)));
+        xhr.onerror = () => reject(new Error("Direct S3 upload failed (check bucket CORS)."));
+        xhr.send(file);
+      });
+
+      els.uploadLabel.textContent = "Queuing job...";
+      formData.delete("file");
+      formData.append("s3_key", pData.key);
+      formData.append("filename", pData.filename || file.name);
+
+      const headers = {};
+      const activeAiProv = els.aiProviderSelect.value;
+      const liveAiKey = (els.aiApiKeyInput.value || "").trim() || state.aiKey;
+      if (activeAiProv !== "off" && liveAiKey) headers["X-AI-Api-Key"] = liveAiKey;
+
+      const jRes = await fetch("/api/jobs/s3", { method: "POST", headers, body: formData });
+      const jData = await jRes.json();
+      if (!jRes.ok) {
+        showError(jData.detail || "Could not queue S3 job.");
+      } else {
+        setSelectedFile(null);
+        fetchJobs();
+      }
+    } catch (err) {
+      showError(err.message || "S3 upload failed.");
+    } finally {
+      els.submitBtn.disabled = false;
+      els.uploadProgressWrap.hidden = true;
+    }
+  }
+
   function uploadJob(formData) {
+    if (state.s3Enabled && state.file) {
+      uploadJobViaS3(state.file, formData);
+      return;
+    }
     els.submitBtn.disabled = true;
     els.uploadProgressWrap.hidden = false;
     els.uploadLabel.textContent = "Uploading video...";
