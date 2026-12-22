@@ -1,0 +1,951 @@
+"""
+Zero-AI-credit Smart Auto-Editor for Video Studio.
+
+Turns raw talking-head footage into a crisp, edited video using local FFmpeg + Pillow + NumPy:
+1. Adaptive silence & dead-pause removal (jump cuts with 30ms anti-pop fades)
+2. Subtle alternating punch-in zooms across cuts (100% <-> 108% <-> 111%)
+3. Programmatic light-theme motion-graphic cutaways & floating callout lower-thirds
+   matching Styles folder used in the video/_design_recipes.json (anti-bloat rules enforced)
+4. Optional B-roll cutaway from Styles folder used in the video/B rolls/
+5. Smooth continuous facecam morph into circular PiP (with crisp white border & drop shadow)
+   during full-screen graphic/B-roll beats — never starts with face hidden
+6. Synced subtle SFX from Styles folder used in the video/sound_effects/
+7. Optional -14 LUFS loudness mastering
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+from PIL import Image, ImageFilter
+
+from audio_director import (
+    build_audio_synced_plan,
+    find_retake_cuts,
+    find_retake_cuts_ai,
+    remap_transcript_to_segments,
+    subtract_cuts_from_segments,
+    transcribe_audio_local,
+)
+from motion_graphics import (
+    build_grid_canvas,
+    build_subtitle_chunks,
+    create_circle_ring,
+    create_circular_mask,
+    ease_in_out_cubic,
+    find_sfx,
+    hex_rgb,
+    pick_broll_clip,
+    register_custom_theme,
+    render_graphic_frame,
+    render_lower_third_overlay,
+    render_subtitle_overlay,
+    resolve_styles_dir,
+    sanitize_title,
+    write_srt_file,
+)
+
+ProgressCallback = Callable[[float, str], None]
+
+
+def _detect_mean_volume_db(video_path: Path) -> float:
+    res = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-i", str(video_path), "-af", "volumedetect", "-f", "null", "-"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    m = re.search(r"mean_volume:\s*(-?[0-9.]+)\s*dB", res.stderr or "")
+    return float(m.group(1)) if m else -20.0
+
+
+def detect_speech_segments(
+    video_path: Path,
+    duration: float,
+    has_audio: bool,
+    min_silence: float = 0.42,
+    lead_pad: float = 0.12,
+    tail_pad: float = 0.16,
+    end_hold_pad: float = 0.55,
+    last_word_end: float | None = None,
+) -> list[tuple[float, float]]:
+    """Return active non-silent speech intervals (start, end) with a safe natural end hold."""
+    if not has_audio or duration <= 3.0:
+        return [(0.0, round(duration, 3))]
+
+    mean_db = _detect_mean_volume_db(video_path)
+    threshold_db = max(-40.0, min(-26.0, round(mean_db - 14.0, 1)))
+
+    res = subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-i", str(video_path),
+            "-af", f"silencedetect=noise={threshold_db}dB:d={min_silence:.2f}",
+            "-f", "null",
+            "-",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+
+    silences: list[tuple[float, float]] = []
+    cur_start: float | None = None
+    for line in (res.stderr or "").splitlines():
+        m_start = re.search(r"silence_start:\s*([0-9.]+)", line)
+        if m_start:
+            cur_start = max(0.0, float(m_start.group(1)))
+            continue
+        m_end = re.search(r"silence_end:\s*([0-9.]+)", line)
+        if m_end and cur_start is not None:
+            silences.append((cur_start, min(duration, float(m_end.group(1)))))
+            cur_start = None
+    if cur_start is not None:
+        silences.append((cur_start, duration))
+
+    if not silences:
+        return [(0.0, round(duration, 3))]
+
+    raw_keep: list[tuple[float, float]] = []
+    cursor = 0.0
+    for s_start, s_end in silences:
+        if s_start > cursor + 0.18:
+            raw_keep.append((max(0.0, cursor - lead_pad), min(duration, s_start + tail_pad)))
+        cursor = s_end
+    if cursor < duration - 0.25:
+        raw_keep.append((max(0.0, cursor - lead_pad), duration))
+
+    if not raw_keep:
+        return [(0.0, round(duration, 3))]
+
+    # Merge tiny gaps & drop accidental 0.15s cough/noise blips
+    merged: list[tuple[float, float]] = []
+    for st, en in raw_keep:
+        if en - st < 0.22:
+            continue
+        if merged and st - merged[-1][1] < 0.20:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], en))
+        else:
+            merged.append((round(st, 3), round(en, 3)))
+
+    # Guardrail: keep at least 35% of original if threshold was too aggressive
+    kept_total = sum(en - st for st, en in merged)
+    if not merged or kept_total < min(2.0, duration * 0.35):
+        return [(0.0, round(duration, 3))]
+
+    # Guarantee the ending never clips the speaker's final word or feels abrupt
+    safe_end = merged[-1][1] + (end_hold_pad - tail_pad)
+    if last_word_end is not None:
+        safe_end = max(safe_end, last_word_end + end_hold_pad)
+    merged[-1] = (merged[-1][0], round(min(duration, safe_end), 3))
+    return merged
+
+
+def _build_base_edited_cut(
+    src: Path,
+    dst: Path,
+    segments: list[tuple[float, float]],
+    tw: int,
+    th: int,
+    fps: float,
+    has_audio: bool,
+    enable_zooms: bool,
+    preset: str,
+    crf: str,
+    framing: str = "crop",
+) -> list[float]:
+    """
+    Build the tightened, jump-cut-zoomed base video with 30ms anti-pop audio fades.
+    Returns exact cut boundary timestamps in the *output* timeline (for SFX placement).
+    """
+    zoom_cycle = [1.0, 1.06, 1.0, 1.07]
+    fc_parts: list[str] = []
+    cut_times: list[float] = []
+    seg_durs: list[float] = []
+    prev_z = 1.0
+
+    for idx, (st, en) in enumerate(segments):
+        seg_dur = max(0.25, en - st)
+        seg_durs.append(seg_dur)
+        # Only alternate subtle zoom on longer segments to avoid choppy rapid zooming
+        if enable_zooms and seg_dur >= 1.9:
+            z = zoom_cycle[idx % len(zoom_cycle)]
+            prev_z = z
+        else:
+            z = prev_z
+
+        if framing == "blur":
+            zw, zh = int(round(tw * z)), int(round(th * z))
+            fc_parts.append(
+                f"[0:v]trim={st:.3f}:{en:.3f},setpts=PTS-STARTPTS,"
+                f"fps={fps:.2f},format=yuv420p,split=2[bv{idx}][fv{idx}];"
+                f"[bv{idx}]scale={tw}:{th}:force_original_aspect_ratio=increase,"
+                f"crop={tw}:{th},boxblur=22:2,eq=brightness=-0.06[bg{idx}];"
+                f"[fv{idx}]scale={zw}:{zh}:force_original_aspect_ratio=decrease[fg{idx}];"
+                f"[bg{idx}][fg{idx}]overlay=(W-w)/2:(H-h)/2,crop={tw}:{th}:(iw-{tw})/2:(ih-{th})/2,setsar=1,settb=AVTB[v{idx}]"
+            )
+        elif framing == "pad":
+            fc_parts.append(
+                f"[0:v]trim={st:.3f}:{en:.3f},setpts=PTS-STARTPTS,"
+                f"fps={fps:.2f},format=yuv420p,scale={tw}:{th}:force_original_aspect_ratio=decrease,"
+                f"pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:color=0x11151C,setsar=1,settb=AVTB[v{idx}]"
+            )
+        else:
+            sw = max(tw, int(round(tw * z / 2) * 2))
+            sh = max(th, int(round(th * z / 2) * 2))
+            y_off = int((sh - th) * 0.30)
+            fc_parts.append(
+                f"[0:v]trim={st:.3f}:{en:.3f},setpts=PTS-STARTPTS,"
+                f"fps={fps:.2f},format=yuv420p,scale={sw}:{sh}:force_original_aspect_ratio=increase,"
+                f"crop={tw}:{th}:(iw-{tw})/2:{y_off},setsar=1,settb=AVTB[v{idx}]"
+            )
+
+        if has_audio:
+            fc_parts.append(
+                f"[0:a]atrim={st:.3f}:{en:.3f},asetpts=PTS-STARTPTS,"
+                f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{idx}]"
+            )
+
+    n = len(segments)
+    if n == 1:
+        fc_parts.append("[v0]null[vout]")
+        if has_audio:
+            fc_parts.append("[a0]anull[aout]")
+        running_dur = seg_durs[0]
+    else:
+        # Smooth overlapping micro-crossfades: video xfade (0.09s) + equal-power audio acrossfade (0.09s)
+        # Eliminates jarring jump pops and zero-volume dips between cuts!
+        xf_base = 0.09
+        running_dur = seg_durs[0]
+        cur_v = "v0"
+        cur_a = "a0"
+        for i in range(1, n):
+            xf = round(min(xf_base, seg_durs[i - 1] * 0.25, seg_durs[i] * 0.25), 3)
+            xf = max(0.03, xf)
+            offset = max(0.0, running_dur - xf)
+            cut_times.append(round(offset, 3))
+            next_v = "vout" if i == n - 1 else f"vx{i}"
+            fc_parts.append(f"[{cur_v}][v{i}]xfade=transition=fade:duration={xf:.3f}:offset={offset:.3f}[{next_v}]")
+            cur_v = next_v
+            if has_audio:
+                next_a = "aout" if i == n - 1 else f"ax{i}"
+                fc_parts.append(f"[{cur_a}][a{i}]acrossfade=d={xf:.3f}:c1=qsin:c2=qsin[{next_a}]")
+                cur_a = next_a
+            running_dur = offset + seg_durs[i]
+
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-i", str(src),
+        "-filter_complex", ";".join(fc_parts),
+        "-map", "[vout]",
+    ]
+    if has_audio:
+        cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+    cmd += [
+        "-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p",
+        str(dst),
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    if res.returncode != 0:
+        raise RuntimeError(f"Base jump-cut render failed: {res.stderr.strip()[-600:]}")
+    return cut_times, round(running_dur, 3)
+
+
+def _build_edit_plan(
+    duration: float,
+    orig_duration: float,
+    headline: str,
+    keywords_raw: str,
+    include_broll: bool,
+    broll_available: bool,
+    segments_count: int,
+) -> list[dict]:
+    """
+    Create a balanced, restrained visual timeline honoring CWH anti-bloat rules:
+    - ALWAYS starts with creator's facecam at t = 0.0s (first beat >= 1.2s in)
+    - Uses circular PiP during full-screen motion graphic / B-roll cutaways
+    - Adds minimal floating lower-third callouts for user keywords
+    """
+    events: list[dict] = []
+    if duration < 3.5:
+        return events
+
+    clean_headline = sanitize_title(headline)
+    keywords = [sanitize_title(k) for k in (keywords_raw or "").split(",") if sanitize_title(k)]
+    saved_sec = max(0.0, round(orig_duration - duration, 1))
+    saved_pct = int(round((saved_sec / max(orig_duration, 0.1)) * 100))
+
+    # 1. Primary full-screen motion graphic cutaway with circular PiP (every phrase shown once)
+    mg_start = round(max(2.2, min(duration * 0.24, 4.8)), 2)
+    mg_dur = round(min(4.2, max(2.8, duration * 0.22)), 2)
+    if mg_start + mg_dur < duration - 0.8:
+        mg_headline = clean_headline or (keywords[0] if keywords else "Tighter Pacing")
+        if saved_sec >= 1.5 and not clean_headline and not keywords:
+            events.append({
+                "kind": "pip_graphic",
+                "variant": "metric_pulse",
+                "start": mg_start,
+                "end": round(mg_start + mg_dur, 2),
+                "headline": f"{saved_sec:.1f}s dead silence trimmed ({segments_count} cuts)",
+                "metric_text": f"-{saved_pct}%",
+                "progress_val": max(0.18, min(0.95, saved_pct / 100.0)),
+                "pip_side": "right",
+            })
+        else:
+            events.append({
+                "kind": "pip_graphic",
+                "variant": "kinetic_title" if clean_headline else "callout_card",
+                "start": mg_start,
+                "end": round(mg_start + mg_dur, 2),
+                "headline": mg_headline,
+                "metric_text": "",
+                "progress_val": 0.75,
+                "pip_side": "right",
+            })
+
+    # 2. Optional subtle lower-third for saved silence stat if user provided a custom headline
+    if clean_headline and saved_sec >= 1.5 and duration >= 5.5 and mg_start >= 3.2:
+        events.append({
+            "kind": "lower_third",
+            "start": 0.8,
+            "end": round(min(mg_start - 0.4, 3.3), 2),
+            "text": f"-{saved_pct}% Dead Silence",
+        })
+
+    # 3. Secondary B-roll cutaway with circular PiP (on opposite corner for visual variety)
+    if include_broll and broll_available and duration >= 11.5:
+        br_start = round(max(mg_start + mg_dur + 2.0, duration * 0.58), 2)
+        br_dur = round(min(3.8, max(2.5, duration * 0.19)), 2)
+        if br_start + br_dur < duration - 1.1:
+            events.append({
+                "kind": "pip_broll",
+                "start": br_start,
+                "end": round(br_start + br_dur, 2),
+                "pip_side": "left",
+            })
+
+    # 4. Extra keyword floating callouts (avoid overlapping PiP windows)
+    extra_kws = keywords[1:] if (keywords and not clean_headline) else keywords
+    if extra_kws and duration >= 9.0:
+        occupied = [(e["start"] - 0.3, e["end"] + 0.3) for e in events]
+        slots = [duration * 0.48, duration * 0.79, duration * 0.15]
+        for kw, anchor in zip(extra_kws[:3], slots):
+            s = max(0.8, min(duration - 3.0, anchor))
+            e = min(duration - 0.5, s + 2.6)
+            if any(not (e <= os_ or s >= oe_) for os_, oe_ in occupied):
+                continue
+            events.append({
+                "kind": "lower_third",
+                "start": round(s, 2),
+                "end": round(e, 2),
+                "text": kw,
+            })
+            occupied.append((s - 0.3, e + 0.3))
+
+    # 5. Subtle closing card callout if video didn't get a second cutaway
+    has_second = any(e["kind"] == "pip_broll" for e in events)
+    if not has_second and duration >= 10.5 and not extra_kws:
+        c_start = round(duration * 0.66, 2)
+        c_end = round(min(duration - 1.1, c_start + 3.4), 2)
+        if c_start > mg_start + mg_dur + 1.4 and c_end - c_start >= 2.2:
+            events.append({
+                "kind": "pip_graphic",
+                "variant": "callout_card",
+                "start": c_start,
+                "end": c_end,
+                "headline": clean_headline or "Ready to Publish",
+                "metric_text": "",
+                "progress_val": 0.9,
+                "pip_side": "left",
+            })
+
+    events.sort(key=lambda e: e["start"])
+    return events
+
+
+def _open_raw_reader(path: Path, w: int, h: int, fps: float, start_sec: float = 0.0) -> subprocess.Popen:
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error"]
+    if start_sec > 0:
+        cmd += ["-ss", f"{start_sec:.3f}"]
+    cmd += [
+        "-i", str(path),
+        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps={fps:.2f},setsar=1",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+    ]
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+
+def _open_raw_writer(path: Path, w: int, h: int, fps: float, preset: str, crf: str) -> subprocess.Popen:
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", f"{fps:.2f}",
+        "-i", "pipe:0",
+        "-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p",
+        str(path),
+    ]
+    return subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def _composite_pip_frame(
+    bg_rgb: np.ndarray,
+    cam_rgb: np.ndarray,
+    mask_2d: np.ndarray,
+    ring_rgba: Image.Image,
+    pip_size: int,
+    target_cx: float,
+    target_cy: float,
+    morph: float,
+    flip_h: bool,
+) -> np.ndarray:
+    """
+    Smoothly morph full-screen camera frame into a floating circular corner PiP over bg_rgb.
+    morph=0.0 -> full-screen camera, morph=1.0 -> settled circular corner PiP.
+    """
+    h, w = bg_rgb.shape[:2]
+    m = ease_in_out_cubic(morph)
+    if m <= 0.002:
+        return cam_rgb
+
+    # Smoothly tighten face-centered square crop as camera morphs into circular PiP
+    base_sq = min(w, h)
+    sq = int(round(base_sq * (1.0 - 0.26 * m)))
+    x0 = (w - sq) // 2
+    y0 = max(0, int((h - sq) * (0.20 + 0.08 * m)))
+    cam_sq = cam_rgb[y0:y0 + sq, x0:x0 + sq]
+
+    if m >= 0.998:
+        out = bg_rgb.copy()
+        pil_sq = Image.fromarray(cam_sq)
+        if flip_h:
+            pil_sq = pil_sq.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        pil_sq = pil_sq.resize((pip_size, pip_size), resample=Image.Resampling.BILINEAR)
+        sq_arr = np.asarray(pil_sq, dtype=np.float32)
+
+        px = int(round(target_cx - pip_size / 2))
+        py = int(round(target_cy - pip_size / 2))
+        px = max(0, min(w - pip_size, px))
+        py = max(0, min(h - pip_size, py))
+
+        # Paste ring shadow + border first onto a region
+        pil_out = Image.fromarray(out).convert("RGBA")
+        rw, rh = ring_rgba.size
+        pad = (rw - pip_size) // 2
+        pil_out.alpha_composite(ring_rgba, dest=(px - pad, py - pad))
+        comp = np.asarray(pil_out.convert("RGB"), dtype=np.float32)
+
+        region = comp[py:py + pip_size, px:px + pip_size]
+        alpha = mask_2d[..., None]
+        comp[py:py + pip_size, px:px + pip_size] = sq_arr * alpha + region * (1.0 - alpha)
+        return np.clip(comp, 0, 255).astype(np.uint8)
+
+    # Mid-transition morph: smoothly interpolate scale, center position, and opacity/mask
+    cur_size = int(round(max(pip_size, sq + (pip_size - sq) * m)))
+    cur_cx = (w / 2.0) + (target_cx - w / 2.0) * m
+    cur_cy = (h / 2.0) + (target_cy - h / 2.0) * m
+
+    pil_cam = Image.fromarray(cam_sq)
+    # Apply horizontal flip only once mostly morphed into corner PiP so full screen stays unflipped
+    if flip_h and m > 0.55:
+        pil_cam = pil_cam.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    pil_cam = pil_cam.resize((cur_size, cur_size), resample=Image.Resampling.BILINEAR)
+    # Subtle motion-blur smear during mid-morph for a fluid whip-transition feel
+    speed_weight = 4.0 * m * (1.0 - m)
+    if speed_weight > 0.35:
+        pil_cam = pil_cam.filter(ImageFilter.GaussianBlur(radius=round(speed_weight * 3.5, 1)))
+
+    # Blend circularity smoothly from full frame -> crisp circle
+    if m > 0.25:
+        cur_mask = create_circular_mask(cur_size)
+        blend_r = min(1.0, (m - 0.25) / 0.55)
+        eff_mask = (1.0 - blend_r) + blend_r * cur_mask
+    else:
+        eff_mask = np.ones((cur_size, cur_size), dtype=np.float32)
+
+    out = bg_rgb.astype(np.float32).copy()
+    cam_arr = np.asarray(pil_cam, dtype=np.float32)
+
+    # Compute intersection bounds with output canvas
+    dx1 = int(round(cur_cx - cur_size / 2))
+    dy1 = int(round(cur_cy - cur_size / 2))
+    dx2 = dx1 + cur_size
+    dy2 = dy1 + cur_size
+
+    cx1, cy1 = max(0, dx1), max(0, dy1)
+    cx2, cy2 = min(w, dx2), min(h, dy2)
+    if cx2 > cx1 and cy2 > cy1:
+        sx1, sy1 = cx1 - dx1, cy1 - dy1
+        sx2, sy2 = sx1 + (cx2 - cx1), sy1 + (cy2 - cy1)
+        alpha = eff_mask[sy1:sy2, sx1:sx2, None]
+        out[cy1:cy2, cx1:cx2] = cam_arr[sy1:sy2, sx1:sx2] * alpha + out[cy1:cy2, cx1:cx2] * (1.0 - alpha)
+
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def _mix_audio_with_sfx(
+    base_video: Path,
+    edited_video_only: Path,
+    dst: Path,
+    has_audio: bool,
+    sfx_events: list[tuple[float, Path, float]],
+    normalize_audio: bool,
+    audio_bitrate: str,
+) -> None:
+    """Mux edited video stream with original tightened audio + synced subtle SFX + optional -14 LUFS."""
+    if not has_audio and not sfx_events:
+        cmd = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(edited_video_only), "-c", "copy", "-movflags", "+faststart", str(dst),
+        ]
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+        if res.returncode != 0:
+            raise RuntimeError(f"Final mux failed: {res.stderr.strip()[-500:]}")
+        return
+
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(edited_video_only)]
+    input_idx = 1
+    audio_labels: list[str] = []
+    fc_parts: list[str] = []
+
+    if has_audio:
+        cmd += ["-i", str(base_video)]
+        fc_parts.append(f"[{input_idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[voice]")
+        audio_labels.append("[voice]")
+        input_idx += 1
+
+    # Add up to 60 SFX cues so longer videos stay scored from start to finish
+    for s_i, (t_sec, sfx_path, vol_db) in enumerate(sfx_events[:60]):
+        cmd += ["-i", str(sfx_path)]
+        delay_ms = max(0, int(round(t_sec * 1000)))
+        gain = 10.0 ** (vol_db / 20.0)
+        lbl = f"[sfx{s_i}]"
+        fc_parts.append(
+            f"[{input_idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"volume={gain:.4f},adelay={delay_ms}|{delay_ms}{lbl}"
+        )
+        audio_labels.append(lbl)
+        input_idx += 1
+
+    if len(audio_labels) == 1:
+        tail_in = audio_labels[0]
+        if normalize_audio:
+            fc_parts.append(f"{tail_in}loudnorm=I=-14:TP=-1.0:LRA=11[aout]")
+        else:
+            fc_parts.append(f"{tail_in}anull[aout]")
+    else:
+        mix_str = "".join(audio_labels)
+        fc_parts.append(f"{mix_str}amix=inputs={len(audio_labels)}:duration=first:normalize=0[amixout]")
+        if normalize_audio:
+            fc_parts.append("[amixout]loudnorm=I=-14:TP=-1.0:LRA=11[aout]")
+        else:
+            fc_parts.append("[amixout]alimiter=limit=0.95[aout]")
+
+    cmd += [
+        "-filter_complex", ";".join(fc_parts),
+        "-map", "0:v:0",
+        "-map", "[aout]",
+        "-c:v", "copy",
+        "-c:a", "aac", "-b:a", audio_bitrate, "-ar", "48000",
+        "-movflags", "+faststart",
+        str(dst),
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    if res.returncode != 0:
+        raise RuntimeError(f"Audio/SFX mix failed: {res.stderr.strip()[-600:]}")
+
+
+def render_auto_edit(
+    src: Path,
+    dst: Path,
+    meta: dict,
+    *,
+    tw: int,
+    th: int,
+    framing: str,
+    theme_id: str,
+    headline: str,
+    keywords: str,
+    broll_category: str,
+    include_broll: bool,
+    enable_zooms: bool,
+    enable_sfx: bool,
+    trim_silences: bool,
+    normalize_audio: bool,
+    preset: str,
+    crf: str,
+    audio_bitrate: str,
+    enable_subtitles: bool = False,
+    export_srt: bool = False,
+    ai_provider: str = "off",
+    ai_api_key: str = "",
+    srt_path: Path | None = None,
+    custom_theme: dict | None = None,
+    style_prompt: str = "",
+    edit_prompt: str = "",
+    on_progress: ProgressCallback | None = None,
+) -> dict:
+    def report(pct: float, stage: str) -> None:
+        if on_progress:
+            on_progress(round(max(0.0, min(100.0, pct)), 1), stage)
+
+    t0 = time.time()
+    if custom_theme:
+        register_custom_theme(theme_id, custom_theme)
+    styles_dir = resolve_styles_dir()
+    orig_dur = float(meta["duration"])
+    has_audio = bool(meta["has_audio"])
+    fps = 30.0
+
+    # Honor simple local prompt directives (e.g. "no zooms" / "no b-roll")
+    combined_p = f"{style_prompt or ''} {edit_prompt or ''}".lower()
+    if any(k in combined_p for k in ("no zoom", "no zooms", "static camera")):
+        enable_zooms = False
+    if any(k in combined_p for k in ("no b-roll", "no broll", "graphics only", "without b-roll")):
+        include_broll = False
+
+    # 1. Transcribe ORIGINAL audio locally FIRST (0 AI credits) so we can cut repeated retakes accurately
+    orig_transcript: dict = {"language": "", "segments": [], "full_text": ""}
+    retake_cuts: list[dict] = []
+    last_word_end: float | None = None
+
+    total_ai_tokens = 0
+    ai_meta = {"used": False, "provider": "local", "model": "", "tokens": 0}
+
+    if has_audio:
+        try:
+            orig_transcript = transcribe_audio_local(
+                src,
+                on_status=lambda msg: report(8, msg),
+            )
+            if orig_transcript.get("segments"):
+                last_word_end = max(float(s["end"]) for s in orig_transcript["segments"])
+                retake_cuts = find_retake_cuts(orig_transcript)
+                if ai_provider != "off":
+                    report(12, "Checking semantic retakes with AI")
+                    ai_cuts, r_tokens, r_model, r_err = find_retake_cuts_ai(
+                        orig_transcript, ai_provider, ai_api_key, edit_prompt=edit_prompt
+                    )
+                    total_ai_tokens += r_tokens
+                    if ai_cuts:
+                        retake_cuts.extend(ai_cuts)
+                        retake_cuts.sort(key=lambda c: c["start"])
+                    if r_model:
+                        ai_meta = {"used": True, "provider": "gemini" if "gemini" in r_model else "openai", "model": r_model, "tokens": total_ai_tokens}
+                    elif r_err:
+                        ai_meta["error"] = r_err
+        except Exception as exc:
+            print(f"[auto_editor] Local transcription unavailable: {exc}")
+
+    # 2. Silence detection + safe end hold + subtract repeated retakes
+    if trim_silences and has_audio:
+        report(16, "Detecting silences & removing retakes")
+        segments = detect_speech_segments(src, orig_dur, has_audio, last_word_end=last_word_end)
+    else:
+        segments = [(0.0, orig_dur)]
+
+    if retake_cuts:
+        segments = subtract_cuts_from_segments(segments, retake_cuts)
+
+    with tempfile.TemporaryDirectory(prefix="vs_edit_") as tmp_str:
+        tmp = Path(tmp_str)
+        base_mp4 = tmp / "base.mp4"
+        video_only_mp4 = tmp / "edited_v.mp4"
+
+        # 3. Render tightened base cut with alternating jump-cut zooms + 30ms fades
+        report(24, f"Tightening video ({len(segments)} cuts, {len(retake_cuts)} retakes removed)")
+        cut_times, edited_dur = _build_base_edited_cut(
+            src=src,
+            dst=base_mp4,
+            segments=segments,
+            tw=tw,
+            th=th,
+            fps=fps,
+            has_audio=has_audio,
+            enable_zooms=enable_zooms,
+            preset=preset,
+            crf=crf,
+            framing=framing,
+        )
+
+        # 4. Remap original Whisper word timestamps precisely onto the edited timeline
+        transcript = remap_transcript_to_segments(orig_transcript, segments) if orig_transcript.get("segments") else orig_transcript
+        beat_table: list[dict] = []
+        events: list[dict] = []
+
+        if transcript.get("segments"):
+            if ai_provider != "off":
+                report(38, f"Directing graphics with {ai_provider.upper()} (transcript only)")
+            events, beat_table, plan_ai = build_audio_synced_plan(
+                transcript,
+                edited_dur,
+                styles_dir=styles_dir,
+                user_headline=headline,
+                user_keywords=keywords,
+                broll_category=broll_category,
+                include_broll=include_broll,
+                ai_provider=ai_provider,
+                ai_api_key=ai_api_key,
+                edit_prompt=edit_prompt,
+                style_prompt=style_prompt,
+            )
+            total_ai_tokens += int(plan_ai.get("tokens") or 0)
+            if plan_ai.get("used"):
+                ai_meta = {**plan_ai, "tokens": total_ai_tokens}
+            elif plan_ai.get("error") and not ai_meta.get("used"):
+                ai_meta["error"] = plan_ai["error"]
+
+        # Export synchronized .srt subtitle file if requested
+        srt_generated = False
+        if (enable_subtitles or export_srt) and srt_path is not None and transcript.get("segments"):
+            srt_generated = write_srt_file(transcript, srt_path, is_vertical=(th > tw))
+
+        subtitle_chunks = build_subtitle_chunks(transcript, is_vertical=(th > tw)) if enable_subtitles and transcript.get("segments") else []
+        sub_idx = 0
+
+        broll_clip = None
+        for ev in events:
+            if ev.get("kind") == "pip_broll" and ev.get("broll_path"):
+                broll_clip = Path(ev["broll_path"])
+                break
+
+        # Never invent unrelated generic filler text when audio has real speech!
+        # Only fall back to minimal title card if there was NO transcribable speech AND user supplied headline/keywords.
+        if not events and (headline.strip() or keywords.strip()):
+            broll_clip = pick_broll_clip(styles_dir, broll_category) if (include_broll and broll_category != "auto") else None
+            events = _build_edit_plan(
+                duration=edited_dur,
+                orig_duration=orig_dur,
+                headline=headline,
+                keywords_raw=keywords,
+                include_broll=bool(broll_clip),
+                broll_available=broll_clip is not None,
+                segments_count=len(segments),
+            )
+            for ev in events:
+                vis = ev.get("headline") or ev.get("text") or (broll_clip.stem if broll_clip else "")
+                beat_table.append({
+                    "time": f"{ev['start']:.1f}s – {ev['end']:.1f}s",
+                    "type": ev["kind"].replace("_", " ").title(),
+                    "spoken": "",
+                    "visual": str(vis),
+                })
+
+        report(42, f"Rendering audio-synced graphics ({len(events)} beats)")
+        grid_bg = build_grid_canvas(tw, th, theme_id)
+        pip_size = max(180, int(round(min(tw, th) * (0.31 if th > tw else 0.30))))
+        if pip_size % 2 == 1:
+            pip_size += 1
+        border_px = max(5, round(pip_size * 0.022))
+        mask_2d = create_circular_mask(pip_size)
+        ring_rgba = create_circle_ring(pip_size, border_px, (255, 255, 255))
+
+        margin_x = int(tw * 0.065)
+        margin_y = int(th * 0.075)
+        pip_centers = {
+            "right": (tw - margin_x - pip_size / 2, th - margin_y - pip_size / 2),
+            "left": (margin_x + pip_size / 2, th - margin_y - pip_size / 2),
+        }
+
+        # Lazy-open audio-matched B-roll cutaways (supports unlimited beats on long videos with flat RAM)
+        broll_readers: dict[int, tuple[subprocess.Popen, np.ndarray | None]] = {}
+        broll_ev = any(e["kind"] == "pip_broll" for e in events)
+        broll_clip = next((Path(e["broll_path"]) for e in events if e["kind"] == "pip_broll" and e.get("broll_path")), None)
+
+        cam_reader = _open_raw_reader(base_mp4, tw, th, fps)
+        writer = _open_raw_writer(video_only_mp4, tw, th, fps, preset, crf)
+
+        frame_bytes = tw * th * 3
+        total_est_frames = max(1, int(round(edited_dur * fps)))
+        morph_sec = 0.40
+        frame_idx = 0
+
+        try:
+            while True:
+                raw = cam_reader.stdout.read(frame_bytes) if cam_reader.stdout else b""
+                if len(raw) < frame_bytes:
+                    break
+                cam_rgb = np.frombuffer(raw, dtype=np.uint8).reshape((th, tw, 3))
+                t_sec = frame_idx / fps
+                out_rgb = cam_rgb
+
+                # Check active events at t_sec
+                on_light_bg = False
+                for ev_i, ev in enumerate(events):
+                    st, en = ev["start"], ev["end"]
+                    if not (st <= t_sec <= en):
+                        continue
+                    dur_ev = max(0.1, en - st)
+                    t_norm = (t_sec - st) / dur_ev
+
+                    if ev["kind"] == "lower_third":
+                        badge = render_lower_third_overlay(
+                            tw, th, theme_id, ev["text"], t_norm,
+                            reserve_subtitle_space=bool(subtitle_chunks),
+                        )
+                        pil_base = Image.fromarray(out_rgb).convert("RGBA")
+                        pil_base.alpha_composite(badge)
+                        out_rgb = np.asarray(pil_base.convert("RGB"), dtype=np.uint8)
+
+                    elif ev["kind"] == "pip_graphic":
+                        on_light_bg = True
+                        bg_pil = render_graphic_frame(
+                            grid_bg=grid_bg,
+                            theme_id=theme_id,
+                            headline=ev["headline"],
+                            metric_text=ev.get("metric_text", ""),
+                            t_norm=t_norm,
+                            variant=ev.get("variant", "kinetic_title"),
+                            progress_val=ev.get("progress_val", 0.72),
+                            items=ev.get("items"),
+                        )
+                        bg_arr = np.asarray(bg_pil, dtype=np.uint8)
+                        morph_in = min(1.0, (t_sec - st) / morph_sec)
+                        morph_out = min(1.0, (en - t_sec) / morph_sec)
+                        morph = min(morph_in, morph_out)
+                        cx, cy = pip_centers.get(ev.get("pip_side", "right"), pip_centers["right"])
+                        out_rgb = _composite_pip_frame(
+                            bg_rgb=bg_arr,
+                            cam_rgb=out_rgb,
+                            mask_2d=mask_2d,
+                            ring_rgba=ring_rgba,
+                            pip_size=pip_size,
+                            target_cx=cx,
+                            target_cy=cy,
+                            morph=morph,
+                            flip_h=False,
+                        )
+
+                    elif ev["kind"] == "pip_broll" and ev.get("broll_path"):
+                        if ev_i not in broll_readers:
+                            bp = Path(ev["broll_path"])
+                            if bp.is_file():
+                                broll_readers[ev_i] = (_open_raw_reader(bp, tw, th, fps, start_sec=1.0), None)
+                        if ev_i not in broll_readers:
+                            continue
+                        br_proc, last_broll_rgb = broll_readers[ev_i]
+                        braw = br_proc.stdout.read(frame_bytes) if br_proc.stdout else b""
+                        if len(braw) == frame_bytes:
+                            last_broll_rgb = np.frombuffer(braw, dtype=np.uint8).reshape((th, tw, 3))
+                            broll_readers[ev_i] = (br_proc, last_broll_rgb)
+                        bg_arr = last_broll_rgb if last_broll_rgb is not None else np.asarray(grid_bg.convert("RGB"), dtype=np.uint8)
+                        morph_in = min(1.0, (t_sec - st) / morph_sec)
+                        morph_out = min(1.0, (en - t_sec) / morph_sec)
+                        morph = min(morph_in, morph_out)
+                        cx, cy = pip_centers.get(ev.get("pip_side", "left"), pip_centers["left"])
+                        out_rgb = _composite_pip_frame(
+                            bg_rgb=bg_arr,
+                            cam_rgb=out_rgb,
+                            mask_2d=mask_2d,
+                            ring_rgba=ring_rgba,
+                            pip_size=pip_size,
+                            target_cx=cx,
+                            target_cy=cy,
+                            morph=morph,
+                            flip_h=False,
+                        )
+                        if t_sec + (1.0 / fps) > en:
+                            if br_proc.stdout:
+                                br_proc.stdout.close()
+                            br_proc.kill()
+                            br_proc.wait()
+                            broll_readers.pop(ev_i, None)
+
+                if subtitle_chunks:
+                    while sub_idx < len(subtitle_chunks) and subtitle_chunks[sub_idx]["end"] + 0.12 < t_sec:
+                        sub_idx += 1
+                    if sub_idx < len(subtitle_chunks):
+                        ch = subtitle_chunks[sub_idx]
+                        if ch["start"] - 0.05 <= t_sec <= ch["end"] + 0.12:
+                            sub_ov = render_subtitle_overlay(tw, th, theme_id, ch, t_sec, on_light_bg=on_light_bg)
+                            pil_sub = Image.fromarray(out_rgb).convert("RGBA")
+                            pil_sub.alpha_composite(sub_ov)
+                            out_rgb = np.asarray(pil_sub.convert("RGB"), dtype=np.uint8)
+
+                if writer.stdin:
+                    writer.stdin.write(out_rgb.tobytes())
+                frame_idx += 1
+
+                if frame_idx % 15 == 0:
+                    pct = 42.0 + min(42.0, (frame_idx / total_est_frames) * 42.0)
+                    report(pct, f"Compositing motion graphics ({frame_idx}/{total_est_frames}f)")
+        finally:
+            if cam_reader.stdout:
+                cam_reader.stdout.close()
+            cam_reader.wait()
+            for br_proc, _ in broll_readers.values():
+                if br_proc.stdout:
+                    br_proc.stdout.close()
+                br_proc.kill()
+                br_proc.wait()
+            if writer.stdin:
+                writer.stdin.close()
+            err = writer.stderr.read().decode("utf-8", errors="ignore") if writer.stderr else ""
+            rc = writer.wait()
+            if rc != 0:
+                raise RuntimeError(f"Motion graphics encode failed: {err.strip()[-600:]}")
+
+        # 4. Build synced SFX timeline using real Styles folder WAVs
+        sfx_events: list[tuple[float, Path, float]] = []
+        if enable_sfx and styles_dir:
+            whoosh = find_sfx(styles_dir, "c01_transitions", "silk_air_whoosh")
+            pop = find_sfx(styles_dir, "c03_ui_pops", "soft_wooden_pop")
+            click = find_sfx(styles_dir, "c02_tactile_clicks", "ceramic_keycap")
+            chime = find_sfx(styles_dir, "c05_payoff_chimes", "minimal_bell_ping")
+
+            for ev in events:
+                if ev["kind"] in ("pip_graphic", "pip_broll") and whoosh:
+                    sfx_events.append((ev["start"], whoosh, -17.0))
+                    sfx_events.append((max(0.0, ev["end"] - 0.18), whoosh, -19.0))
+                elif ev["kind"] == "lower_third" and pop:
+                    sfx_events.append((ev["start"], pop, -16.0))
+            # Subtle clicks on a few jump cuts
+            if click:
+                for ct in cut_times[:4]:
+                    if all(abs(ct - s[0]) > 0.7 for s in sfx_events):
+                        sfx_events.append((ct, click, -22.0))
+            if chime and edited_dur > 4.0:
+                sfx_events.append((max(0.2, edited_dur - 1.1), chime, -20.0))
+            sfx_events.sort(key=lambda x: x[0])
+
+        report(88, "Mixing audio, SFX & loudness")
+        _mix_audio_with_sfx(
+            base_video=base_mp4,
+            edited_video_only=video_only_mp4,
+            dst=dst,
+            has_audio=has_audio,
+            sfx_events=sfx_events,
+            normalize_audio=normalize_audio,
+            audio_bitrate=audio_bitrate,
+        )
+
+    elapsed = round(time.time() - t0, 2)
+    return {
+        "segments_kept": len(segments),
+        "orig_duration_sec": round(orig_dur, 2),
+        "edited_duration_sec": round(edited_dur, 2),
+        "silence_removed_sec": round(max(0.0, orig_dur - edited_dur), 2),
+        "retakes_removed": len(retake_cuts),
+        "retake_snippets": [c["text"] for c in retake_cuts],
+        "events_rendered": [e["kind"] for e in events],
+        "broll_used": broll_clip.name if broll_ev and broll_clip else None,
+        "sfx_count": len(sfx_events),
+        "theme_id": theme_id,
+        "audio_synced": bool(transcript.get("segments")),
+        "transcript_language": transcript.get("language", ""),
+        "transcript_text": transcript.get("full_text", ""),
+        "subtitles_burned": bool(enable_subtitles and subtitle_chunks),
+        "srt_file": srt_path.name if srt_generated and srt_path else None,
+        "ai_director": ai_meta,
+        "ai_tokens_used": total_ai_tokens,
+        "edit_prompt": (edit_prompt or "").strip(),
+        "beat_table": beat_table,
+        "elapsed_sec": elapsed,
+    }

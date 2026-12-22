@@ -1,0 +1,24 @@
+# macOS metadata
+.DS_Store
+._*
+
+# Large video/image assets (upload once to EC2 via rsync, keep code repo tiny)
+Styles folder used in the video/B rolls/
+Styles folder used in the video/motion_examples_mp4/
+Styles folder used in the video/16x9_widescreen/
+Styles folder used in the video/9x16_vertical/
+
+# Video Studio runtime, secrets & generated files
+video_studio/.venv/
+video_studio/data/
+video_studio/.env
+video_studio/styles/
+video_studio/__pycache__/
+video_studio/*.pyc
+video_studio/sample_*.mp4
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/

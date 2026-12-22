@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Video Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="page-shell">
+    <header class="topbar">
+      <div class="nav-left">
+        <a href="/" class="brand brand-link">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span class="brand-name">Video Studio</span>
+        </a>
+        <nav class="nav-tabs" aria-label="Primary">
+          <a href="/" class="nav-tab is-active">Studio</a>
+          <a href="/dashboard" class="nav-tab">Analytics</a>
+        </nav>
+      </div>
+      <div class="topbar-meta">
+        <span id="ffmpegBadge" class="status-pill status-neutral">Checking engine...</span>
+        <span id="currentUserBadge" class="status-pill status-neutral" hidden></span>
+        <button id="logoutBtn" class="ghost-btn" type="button" hidden>Logout</button>
+        <button id="tokenBtn" class="ghost-btn" type="button" hidden>Access Key</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="card hero-card" aria-labelledby="upload-heading">
+        <div class="section-head">
+          <h1 id="upload-heading">Process a Video</h1>
+          <p class="subtitle">Upload footage, pick your target format, and render with zero AI token usage via FFmpeg.</p>
+        </div>
+
+        <form id="jobForm" novalidate>
+          <!-- Dropzone -->
+          <div id="dropzone" class="dropzone" role="button" tabindex="0" aria-describedby="fileHint">
+            <input id="fileInput" type="file" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,video/x-m4v,video/x-msvideo,.mp4,.mov,.mkv,.webm,.m4v,.avi" hidden />
+            <div id="dropEmpty" class="drop-empty">
+              <div class="upload-icon" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 16V4" />
+                  <path d="m7 9 5-5 5 5" />
+                  <path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
+                </svg>
+              </div>
+              <p class="drop-title">Drop a video file here, or <span class="link-accent">browse</span></p>
+              <p id="fileHint" class="drop-hint">MP4, MOV, MKV, WebM &middot; Up to <span id="maxUploadLabel">4096</span> MB</p>
+            </div>
+            <div id="dropSelected" class="drop-selected" hidden>
+              <div class="file-meta">
+                <p id="selectedName" class="file-name"></p>
+                <p id="selectedSpecs" class="file-specs"></p>
+              </div>
+              <button id="clearFileBtn" type="button" class="ghost-btn">Change</button>
+            </div>
+          </div>
+
+          <!-- Output Format -->
+          <fieldset class="field-group">
+            <legend class="group-label">Output Format</legend>
+            <div class="ratio-grid">
+              <label class="ratio-card">
+                <input type="radio" name="output_format" value="9:16" />
+                <span class="ratio-preview-wrap"><span class="ratio-box r-9-16"></span></span>
+                <span class="ratio-code">9:16</span>
+                <span class="ratio-desc">Shorts &amp; Reels</span>
+              </label>
+              <label class="ratio-card">
+                <input type="radio" name="output_format" value="16:9" checked />
+                <span class="ratio-preview-wrap"><span class="ratio-box r-16-9"></span></span>
+                <span class="ratio-code">16:9</span>
+                <span class="ratio-desc">YouTube Wide</span>
+              </label>
+              <label class="ratio-card">
+                <input type="radio" name="output_format" value="1:1" />
+                <span class="ratio-preview-wrap"><span class="ratio-box r-1-1"></span></span>
+                <span class="ratio-code">1:1</span>
+                <span class="ratio-desc">Square Feed</span>
+              </label>
+              <label class="ratio-card">
+                <input type="radio" name="output_format" value="4:5" />
+                <span class="ratio-preview-wrap"><span class="ratio-box r-4-5"></span></span>
+                <span class="ratio-code">4:5</span>
+                <span class="ratio-desc">Portrait Post</span>
+              </label>
+              <label class="ratio-card">
+                <input type="radio" name="output_format" value="source" />
+                <span class="ratio-preview-wrap"><span class="ratio-box r-src"></span></span>
+                <span class="ratio-code">Original</span>
+                <span class="ratio-desc">Keep Ratio</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <!-- Framing -->
+          <fieldset id="framingGroup" class="field-group">
+            <legend class="group-label">Framing</legend>
+            <div class="option-grid three-col">
+              <label class="option-card">
+                <input type="radio" name="framing" value="crop" checked />
+                <span class="option-title">Center Fill</span>
+                <span class="option-hint">Crop edges cleanly</span>
+              </label>
+              <label class="option-card">
+                <input type="radio" name="framing" value="blur" />
+                <span class="option-title">Blur Background</span>
+                <span class="option-hint">Keep full frame visible</span>
+              </label>
+              <label class="option-card">
+                <input type="radio" name="framing" value="pad" />
+                <span class="option-title">Clean Bars</span>
+                <span class="option-hint">Solid letterbox frame</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <!-- Mode -->
+          <fieldset class="field-group">
+            <legend class="group-label">Processing Mode</legend>
+            <div class="option-grid four-col">
+              <label class="option-card">
+                <input type="radio" name="mode" value="auto_edit" checked />
+                <span class="option-title">Smart Auto-Edit</span>
+                <span class="option-hint">Cuts, zooms, graphics &amp; SFX</span>
+              </label>
+              <label class="option-card">
+                <input type="radio" name="mode" value="auto_shorts" />
+                <span class="option-title">Auto Shorts</span>
+                <span class="option-hint">Silence-aware slices</span>
+              </label>
+              <label class="option-card">
+                <input type="radio" name="mode" value="convert_full" />
+                <span class="option-title">Convert Full</span>
+                <span class="option-hint">Reframe only</span>
+              </label>
+              <label class="option-card">
+                <input type="radio" name="mode" value="custom_trim" />
+                <span class="option-title">Custom Ranges</span>
+                <span class="option-hint">Exact timestamps</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <!-- Smart Auto-Edit Controls -->
+          <div id="autoEditControls" class="edit-panel">
+            <div class="control">
+              <div class="style-header-row">
+                <span class="group-label" style="margin:0;">Motion Graphic Style</span>
+                <button id="openStyleModalBtn" type="button" class="ghost-btn btn-xs">+ Save My Style</button>
+              </div>
+              <div id="themeSwatches" class="swatch-grid"></div>
+              <p id="activeStyleNote" class="control-hint" hidden></p>
+            </div>
+
+            <div class="inline-controls">
+              <div class="control">
+                <label for="headlineInput">Main Title Override (blank = auto from audio)</label>
+                <input id="headlineInput" name="headline" type="text" maxlength="80" placeholder="Leave blank to generate from speech" />
+              </div>
+              <div class="control">
+                <label for="brollSelect">B-Roll Fallback</label>
+                <select id="brollSelect" name="broll_category">
+                  <option value="auto" selected>Auto Match to Audio</option>
+                  <option value="coding">Coding &amp; Dev</option>
+                  <option value="datacenter">AI &amp; Servers</option>
+                  <option value="hardware">Chips &amp; Hardware</option>
+                  <option value="finance">Markets &amp; Growth</option>
+                  <option value="none">Graphics Only (No B-Roll)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="control" style="margin-top:12px;">
+              <label for="keywordsInput">Extra Callouts (optional — otherwise pulled from spoken audio)</label>
+              <input id="keywordsInput" name="keywords" type="text" maxlength="200" placeholder="Leave blank to sync keywords from Whisper transcript" />
+            </div>
+
+            <div class="control" style="margin-top:12px;">
+              <label for="editPromptInput">Custom Edit Prompt (optional — specific instructions for this video)</label>
+              <textarea id="editPromptInput" name="edit_prompt" rows="2" maxlength="600" placeholder="e.g. Cut out the intro greeting, emphasize numbers, keep titles max 2 words, no B-roll"></textarea>
+            </div>
+
+            <div class="toggle-row">
+              <label class="switch-label" for="trimSilences">
+                <input id="trimSilences" name="trim_silences" type="checkbox" checked />
+                <span>Trim silences</span>
+              </label>
+              <label class="switch-label" for="enableZooms">
+                <input id="enableZooms" name="enable_zooms" type="checkbox" checked />
+                <span>Jump-cut zooms</span>
+              </label>
+              <label class="switch-label" for="enableSfx">
+                <input id="enableSfx" name="enable_sfx" type="checkbox" checked />
+                <span>Synced SFX</span>
+              </label>
+              <label class="switch-label" for="includeBroll">
+                <input id="includeBroll" name="include_broll" type="checkbox" checked />
+                <span>Circular PiP cutaways</span>
+              </label>
+              <label class="switch-label" for="enableSubtitles">
+                <input id="enableSubtitles" name="enable_subtitles" type="checkbox" />
+                <span>Burned-in subtitles + SRT</span>
+              </label>
+            </div>
+
+            <div class="inline-controls" style="margin-top:14px;">
+              <div class="control">
+                <label for="aiProviderSelect">AI Transcript Director (retakes &amp; exact graphics)</label>
+                <select id="aiProviderSelect" name="ai_provider">
+                  <option value="off" selected>Local Rules (0 AI credits)</option>
+                  <option value="gemini">Gemini Flash (transcript only, tiny cost)</option>
+                  <option value="openai">OpenAI GPT-4o-mini (transcript only, tiny cost)</option>
+                </select>
+              </div>
+              <div id="aiKeyControl" class="control" hidden>
+                <label for="aiApiKeyInput">API Key (session only, never saved to disk)</label>
+                <div class="key-input-row">
+                  <input id="aiApiKeyInput" type="password" placeholder="Paste Gemini or OpenAI API key" autocomplete="off" />
+                  <button id="testAiKeyBtn" type="button" class="ghost-btn">Test Key</button>
+                </div>
+                <span id="aiKeyHint" class="control-hint">Only the short text transcript is sent (never video frames).</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Conditional Controls -->
+          <div id="autoShortsControls" class="inline-controls" hidden>
+            <div class="control">
+              <label for="maxClips">Max Clips</label>
+              <input id="maxClips" name="max_clips" type="number" min="1" max="10" value="3" />
+            </div>
+            <div class="control">
+              <label for="clipLen">Clip Length (sec)</label>
+              <input id="clipLen" name="clip_len" type="number" min="5" max="180" value="30" />
+            </div>
+          </div>
+
+          <div id="customTrimControls" class="inline-controls single-col" hidden>
+            <div class="control">
+              <label for="customClips">Timestamp Ranges</label>
+              <input id="customClips" name="custom_clips" type="text" placeholder="0-30, 1:05-1:35" />
+              <span class="control-hint">Comma-separated seconds or mm:ss ranges.</span>
+            </div>
+          </div>
+
+          <!-- Audio & Quality -->
+          <div class="inline-controls">
+            <div class="control">
+              <label for="qualitySelect">Encoding Preset</label>
+              <select id="qualitySelect" name="quality">
+                <option value="fast">Fast &amp; Small (CRF 24)</option>
+                <option value="balanced" selected>Balanced (CRF 22)</option>
+                <option value="high">High Quality (CRF 19)</option>
+              </select>
+            </div>
+            <div class="control checkbox-control">
+              <label class="switch-label" for="normalizeAudio">
+                <input id="normalizeAudio" name="normalize_audio" type="checkbox" checked />
+                <span>Normalize audio (-14 LUFS)</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="formError" class="alert-error" role="alert" hidden></div>
+
+          <div class="actions-row">
+            <button id="submitBtn" type="submit" class="primary-btn">Process Video</button>
+            <span class="retention-note">Video files auto-delete after <span id="retentionLabel">15</span>m &middot; Metadata kept until deleted</span>
+          </div>
+        </form>
+
+        <!-- Upload Progress -->
+        <div id="uploadProgressWrap" class="upload-progress" hidden aria-live="polite">
+          <div class="progress-head">
+            <span id="uploadLabel">Uploading video...</span>
+            <span id="uploadPct">0%</span>
+          </div>
+          <progress id="uploadBar" max="100" value="0"></progress>
+        </div>
+      </section>
+
+      <!-- Jobs Panel -->
+      <section class="card jobs-card" aria-labelledby="jobs-heading">
+        <div class="jobs-head">
+          <div>
+            <h2 id="jobs-heading">Jobs &amp; Results</h2>
+            <p class="subtitle">Preview outputs directly or download MP4 / ZIP.</p>
+          </div>
+          <button id="refreshBtn" class="ghost-btn" type="button">Refresh</button>
+        </div>
+
+        <div id="jobsList" class="jobs-list" aria-live="polite">
+          <div class="empty-state">No jobs yet. Upload a video to start processing.</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Optional Access Token Dialog (only shown when server sets ACCESS_TOKEN) -->
+  <dialog id="tokenDialog" class="modal-dialog">
+    <form id="tokenForm" method="dialog">
+      <h3>Access Key Required</h3>
+      <p class="subtitle">Enter the server access key to upload and download videos.</p>
+      <label class="sr-only" for="tokenInput">Access Key</label>
+      <input id="tokenInput" type="password" placeholder="Enter access key" autocomplete="current-password" />
+      <div class="modal-actions">
+        <button type="button" id="tokenCancelBtn" class="ghost-btn">Cancel</button>
+        <button type="submit" class="primary-btn">Save Key</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Custom Style Reference Creator Dialog -->
+  <dialog id="styleDialog" class="modal-dialog style-modal">
+    <form id="styleForm" novalidate>
+      <div class="style-modal-head">
+        <h3>Save Custom Style Reference</h3>
+        <button id="styleCloseBtn" type="button" class="ghost-btn btn-xs">Close</button>
+      </div>
+      <p class="subtitle">Upload a screenshot reference (optional), pick colors or auto-extract them, and save for future edits.</p>
+
+      <!-- Live Mini Preview -->
+      <div id="stylePreviewCanvas" class="style-preview-canvas">
+        <div id="stylePreviewCard" class="style-preview-card">
+          <strong id="stylePreviewTitle">Key Takeaway</strong>
+          <span id="stylePreviewBar" class="style-preview-bar"></span>
+        </div>
+      </div>
+
+      <div class="inline-controls" style="margin-top:14px;">
+        <div class="control">
+          <label for="stName">Style Name</label>
+          <input id="stName" name="name" type="text" maxlength="50" placeholder="e.g. My Brand Dark Gold" required />
+        </div>
+        <div class="control">
+          <label for="stRefImage">Reference Image (optional)</label>
+          <div class="ref-upload-row">
+            <input id="stRefImage" name="ref_image" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" />
+            <button id="extractPaletteBtn" type="button" class="ghost-btn btn-xs" disabled>Extract Colors</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="color-picker-grid">
+        <label class="color-field">
+          <span>Background</span>
+          <input id="stBg" name="bg_color" type="color" value="#F3F4F7" />
+        </label>
+        <label class="color-field">
+          <span>Card</span>
+          <input id="stCard" name="card_color" type="color" value="#FFFFFF" />
+        </label>
+        <label class="color-field">
+          <span>Text</span>
+          <input id="stInk" name="ink_color" type="color" value="#11151C" />
+        </label>
+        <label class="color-field">
+          <span>Accent</span>
+          <input id="stAccent" name="accent_color" type="color" value="#FF5500" />
+        </label>
+      </div>
+
+      <div class="inline-controls" style="margin-top:12px;">
+        <div class="control">
+          <label for="stGrid">Background Grid</label>
+          <select id="stGrid" name="grid_style">
+            <option value="grid" selected>Architectural Grid</option>
+            <option value="blueprint">Blueprint Dots + Lines</option>
+            <option value="dots">Dot Matrix</option>
+            <option value="none">Clean Solid</option>
+          </select>
+        </div>
+        <div class="control">
+          <label for="stCardLook">Card Style</label>
+          <select id="stCardLook" name="card_style">
+            <option value="elevated" selected>Soft Elevated</option>
+            <option value="bordered">Clean Bordered</option>
+            <option value="brutalist">Neo-Brutalist Shadow</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="control" style="margin-top:12px;">
+        <label for="stPrompt">Saved Style Prompt / Guidelines (optional)</label>
+        <textarea id="stPrompt" name="style_prompt" rows="2" maxlength="600" placeholder="e.g. Ultra-minimal 2-word titles, highlight metrics, calm professional tone, no B-roll"></textarea>
+      </div>
+
+      <div id="styleError" class="alert-error" role="alert" hidden></div>
+
+      <div class="modal-actions">
+        <button type="button" id="styleCancelBtn" class="ghost-btn">Cancel</button>
+        <button type="submit" id="styleSaveBtn" class="primary-btn">Save Style</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

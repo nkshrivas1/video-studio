@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Analytics &amp; Credits — Video Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="page-shell">
+    <header class="topbar">
+      <div class="nav-left">
+        <a href="/" class="brand brand-link">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span class="brand-name">Video Studio</span>
+        </a>
+        <nav class="nav-tabs" aria-label="Primary">
+          <a href="/" class="nav-tab">Studio</a>
+          <a href="/dashboard" class="nav-tab is-active">Analytics</a>
+        </nav>
+      </div>
+      <div class="topbar-meta">
+        <span id="pgBadge" class="status-pill status-neutral">DB</span>
+        <span id="userPill" class="status-pill status-neutral">Loading...</span>
+        <button id="logoutBtn" type="button" class="ghost-btn">Logout</button>
+      </div>
+    </header>
+
+    <section class="dash-head">
+      <div>
+        <h1>Credits &amp; Video Analytics</h1>
+        <p id="scopeSubtitle" class="subtitle">Track every processed video, AI tokens spent, estimated cost, and time saved.</p>
+      </div>
+      <div class="dash-actions">
+        <a id="exportCsvBtn" href="/api/analytics/export.csv" class="ghost-btn">Export CSV</a>
+        <button id="refreshDashBtn" type="button" class="ghost-btn">Refresh</button>
+      </div>
+    </section>
+
+    <!-- KPI Grid -->
+    <section class="kpi-grid" aria-label="Summary metrics">
+      <div class="card kpi-card">
+        <span class="kpi-label">Videos Processed</span>
+        <strong id="kpiVideos" class="kpi-value">0</strong>
+        <span id="kpiVideosSub" class="kpi-sub">0 local &middot; 0 AI</span>
+      </div>
+      <div class="card kpi-card">
+        <span class="kpi-label">AI Tokens / Credits</span>
+        <strong id="kpiTokens" class="kpi-value">0</strong>
+        <span id="kpiTokensSub" class="kpi-sub">Transcript-only calls</span>
+      </div>
+      <div class="card kpi-card">
+        <span class="kpi-label">Est. AI Cost</span>
+        <strong id="kpiCost" class="kpi-value">$0.0000</strong>
+        <span class="kpi-sub">Blended Flash / mini rate</span>
+      </div>
+      <div class="card kpi-card">
+        <span class="kpi-label">Silence &amp; Retakes Cut</span>
+        <strong id="kpiSaved" class="kpi-value">0s</strong>
+        <span id="kpiSavedSub" class="kpi-sub">0 retakes removed</span>
+      </div>
+    </section>
+
+    <!-- Charts -->
+    <section class="charts-grid">
+      <div class="card chart-card">
+        <div class="card-head-row">
+          <h2>Daily Activity (Videos &amp; Tokens)</h2>
+          <span class="kpi-sub">Last 14 active days</span>
+        </div>
+        <div id="dailyChart" class="chart-body"></div>
+      </div>
+      <div id="userSpendCard" class="card chart-card">
+        <div class="card-head-row">
+          <h2>Credits by User</h2>
+          <span id="userSpendScope" class="kpi-sub">Token share</span>
+        </div>
+        <div id="userChart" class="chart-body"></div>
+      </div>
+    </section>
+
+    <!-- Per-Video Table -->
+    <section class="card table-card">
+      <div class="table-head">
+        <h2>Per-Video Credit Breakdown</h2>
+        <div class="filter-row">
+          <select id="filterUser" hidden>
+            <option value="all">All Users</option>
+          </select>
+          <select id="filterProvider">
+            <option value="all">All Engines</option>
+            <option value="local">Local (0 credits)</option>
+            <option value="gemini">Gemini</option>
+            <option value="openai">OpenAI</option>
+          </select>
+          <select id="filterStatus">
+            <option value="all">All Status</option>
+            <option value="completed">Completed</option>
+            <option value="failed">Failed</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Video</th>
+              <th>User</th>
+              <th>Mode / Ratio</th>
+              <th>Duration</th>
+              <th>Cuts</th>
+              <th>Engine / Model</th>
+              <th class="num">Tokens</th>
+              <th class="num">Est. Cost</th>
+              <th class="num">Render</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="videosTableBody">
+            <tr><td colspan="10" class="table-empty">Loading analytics...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Admin User Management -->
+    <section id="adminUsersCard" class="card table-card" style="margin-top:20px;" hidden>
+      <div class="table-head">
+        <div>
+          <h2>User Accounts &amp; Spend</h2>
+          <p class="subtitle">Create team accounts and monitor total credits used per user.</p>
+        </div>
+      </div>
+
+      <form id="createUserForm" class="create-user-row">
+        <input id="newUserName" name="name" type="text" placeholder="Name" />
+        <input id="newUserEmail" name="email" type="email" placeholder="user@example.com" required />
+        <input id="newUserPass" name="password" type="password" placeholder="Password (min 6)" required />
+        <select id="newUserRole" name="role">
+          <option value="user" selected>User</option>
+          <option value="admin">Admin</option>
+        </select>
+        <button type="submit" class="primary-btn">Add User</button>
+      </form>
+      <div id="adminUserMsg" class="alert-error" hidden></div>
+
+      <div class="table-scroll" style="margin-top:14px;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Email</th>
+              <th>Role</th>
+              <th class="num">Videos</th>
+              <th class="num">Tokens</th>
+              <th class="num">Est. Cost</th>
+              <th>Last Login</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="usersTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script src="/static/dashboard.js" defer></script>
+</body>
+</html>

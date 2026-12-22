@@ -1,0 +1,176 @@
+# Create a Cinematic Motion Film Entirely Through Code
+
+I want you to produce a high-quality cinematic motion video using code as the sole method of visual creation. Do not use AI video-generation platforms, stock footage, or pre-made video clips. Every visual frame must be programmatically created and rendered, using technologies such as HTML Canvas, JavaScript, or other suitable tools. The final output must be an MP4 file.
+
+## 1. Project Inputs
+
+I will provide the following assets:
+
+- **Voiceover / Script:** An attached audio recording. Use its actual duration and synchronize every visual event with the narration. If timestamps are not provided, analyse the audio and determine the timing of individual lines yourself.
+- **Reference Assets:** Photographs of the actual people, locations, and objects relevant to the story.
+- **Visual References:** Attached examples that demonstrate the desired aesthetic. Study them carefully and use their visual language as your creative direction.
+- **Output Specifications:** [e.g. 21:9 aspect ratio, 3840 × 1646 resolution, 30 FPS].
+
+The rendered video's duration must align precisely with the complete voiceover.
+
+## 2. Creative Direction: One Continuous Cinematic Environment
+
+The entire film should feel like a single uninterrupted camera journey through one large, interconnected environment. This could be a geographical map, a tabletop, a workspace, a visual board, or another environment that naturally supports the narrative.
+
+Avoid conventional scene transitions, independent slides, or disconnected compositions.
+
+Instead, construct one continuous visual world in which the camera:
+
+- Slowly travels across the environment.
+- Moves closer to important objects and details.
+- Pulls away to reveal the larger setting.
+- Transitions between narrative elements through natural camera movement.
+- Dives into specific details as the story progresses.
+
+The camera should create the impression of a real cinematic shot rather than a sequence of animated graphics.
+
+### Camera Movement and Visual Treatment
+
+Movement should be fluid and carefully choreographed.
+
+- Apply natural acceleration and deceleration to every camera movement.
+- Avoid sudden starts, abrupt stops, or mechanical-looking motion.
+- Even when focusing on an element, maintain a very subtle camera drift in the direction of the upcoming movement.
+- Introduce restrained handheld movement to give the camera a physical quality.
+- Add motion blur during faster camera movements.
+- Use subtle film grain, atmospheric glow, and edge vignetting.
+- Maintain consistent cinematic lighting and depth throughout the environment.
+
+Real photographs, documents, and other supplied assets should appear as physical elements within this world. For example, photographs can behave like printed pictures, while documents can appear as sheets of paper placed on a surface. Their arrival and positioning should feel intentional and connected to the story.
+
+## 3. Storytelling and Visual Communication Rules
+
+These principles are the highest priority. Follow them throughout the entire production.
+
+**Rule 1: One Narration Line, One Visual Focus**
+
+Every individual line of narration should have one dominant visual element on screen. This could be a photograph, a prominent word, or a relevant document.
+
+Everything surrounding that element should become visually subdued so the audience immediately understands what deserves attention.
+
+**Rule 2: Never Display the Same Narration Twice**
+
+Every spoken phrase should have only one visual representation.
+
+If a phrase is already visible on an actual document, do not reproduce it separately as animated typography. If it is not present in a relevant document, it can appear as on-screen text.
+
+Never duplicate the same information through both methods.
+
+**Rule 3: Avoid Unnecessary Readable Text**
+
+Do not introduce meaningless filler content.
+
+Documents may contain subtle grey lines to suggest paragraphs or printed information, but these should function purely as visual texture rather than readable copy.
+
+Only include text that contributes directly to the narrative.
+
+**Rule 4: Prioritise Typography and Mobile Readability**
+
+Important words and phrases should be displayed at a substantial size.
+
+Supporting labels must also remain comfortably readable. Avoid tiny text, excessive information, and overcrowded compositions.
+
+A viewer watching on a smartphone should be able to understand the main visual message almost instantly.
+
+**Rule 5: Maintain Visual Restraint**
+
+Do not add decorative elements simply to make the composition look busy.
+
+Avoid unnecessary tape, stamps, paper scraps, labels, notes, and other visual accessories unless they have a clear storytelling purpose.
+
+Every element must earn its place on screen.
+
+**Rule 6: Synchronise Visual Events With the Voiceover**
+
+Important visual actions must happen at the precise moment their corresponding words are spoken.
+
+For example:
+- A circle should be drawn exactly when the narrator mentions a circle.
+- A document should arrive when it becomes relevant to the narration.
+- A stamp should land precisely on the corresponding beat.
+- Typography should animate in synchronisation with the spoken phrase.
+
+The timing should feel deliberate, cinematic, and musically connected to the narration.
+
+## 4. Required Workflow Before Production
+
+Do not begin coding or rendering the final video immediately.
+
+First, analyse the voiceover and divide it into individual narrative beats.
+
+Prepare a beat-by-beat planning table with these columns:
+
+| Timestamp | Narration | Primary Visual | On-Screen Text |
+|---|---|---|---|
+| Start–End | Spoken line | The single dominant visual | Exact text, if required |
+
+For every beat, specify:
+- When it begins and ends.
+- What the narrator says.
+- Which single visual element will receive the audience's attention.
+- What, if anything, will appear as typography.
+- How the camera will approach or leave that element.
+
+Present this plan to me before starting implementation.
+
+If any part of the narration, visual references, asset selection, or storytelling direction is ambiguous, ask me for clarification first.
+
+## 5. Production Quality and Attention to Detail
+
+Treat this as a premium motion-design production, not a quick animation exercise.
+
+Spend sufficient time refining the visual language, composition, camera choreography, lighting, and transitions.
+
+Prioritise:
+1. Visual design and consistency.
+2. Natural, cinematic camera movement.
+3. Clear storytelling and visual hierarchy.
+4. Accurate voiceover synchronisation.
+5. Typography and readability.
+6. Subtle atmospheric effects.
+
+Do not sacrifice these qualities to introduce more visual elements or unnecessary complexity.
+
+## 6. Quality Assurance Before Final Rendering
+
+Before exporting the final MP4, perform a thorough visual review of the complete animation.
+
+**Inspect individual frames:**
+- Capture representative stills from every narrative beat.
+- Check whether the primary visual is immediately recognisable.
+- Verify that text is sufficiently large and readable.
+- Look for overlapping elements, clutter, inconsistent spacing, and poor composition.
+- Ensure that background elements do not compete with the main subject.
+
+**Review camera movement:**
+- Examine sequences across camera transitions.
+- Check for unnatural acceleration, jerky motion, or abrupt changes in direction.
+- Ensure the camera maintains subtle movement even during visual holds.
+- Verify that all transitions feel like parts of the same continuous shot.
+
+**Verify synchronisation:**
+- Compare major visual events against the actual voiceover.
+- Confirm that typography, drawings, document appearances, and other animations happen at the appropriate spoken moments.
+- Ensure the video neither finishes early nor continues after the narration.
+
+Make necessary corrections and repeat the review until the result meets the intended quality standard.
+
+## 7. Final Deliverable
+
+Deliver the completed cinematic video as an MP4 with:
+
+- The original voiceover accurately synchronised.
+- The exact requested aspect ratio and resolution.
+- The specified frame rate.
+- A total runtime matching the voiceover.
+- Smooth, uninterrupted camera movement.
+- All visuals generated programmatically.
+
+The objective is to create a polished, cinematic visual experience that feels like one continuous filmed journey through a carefully designed world, despite every frame being generated entirely through code.
+
+**Quality is more important than speed.** Take the time necessary to achieve an excellent result.

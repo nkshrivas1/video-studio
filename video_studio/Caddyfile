@@ -1,0 +1,7 @@
+{$DOMAIN:localhost} {
+    request_body {
+        max_size 4GB
+    }
+    encode gzip
+    reverse_proxy video-studio:8000
+}

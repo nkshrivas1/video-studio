@@ -1,0 +1,72 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: video-studio-pg
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=video_studio
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-videostudio}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d video_studio"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  video-studio:
+    build: .
+    container_name: video-studio
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - DATA_DIR=/app/data
+      - STYLES_DIR=/app/styles
+      - POSTGRES_URL=postgresql://postgres:${POSTGRES_PASSWORD:-videostudio}@postgres:5432/video_studio
+      - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-4096}
+      - MIN_FREE_DISK_GB=${MIN_FREE_DISK_GB:-2.0}
+      - FILE_RETENTION_MINUTES=${FILE_RETENTION_MINUTES:-15}
+      - ADMIN_EMAIL=${ADMIN_EMAIL:-admin@videostudio.local}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-change-this-strong-password}
+      - ADMIN_NAME=${ADMIN_NAME:-Admin}
+      - ALLOW_SIGNUP=${ALLOW_SIGNUP:-true}
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_FROM=${SMTP_FROM:-}
+      - SMTP_FROM_NAME=${SMTP_FROM_NAME:-Video Studio}
+      - SMTP_USE_TLS=${SMTP_USE_TLS:-true}
+      - SMTP_USE_SSL=${SMTP_USE_SSL:-false}
+      - OTP_DEV_CONSOLE=${OTP_DEV_CONSOLE:-false}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+    volumes:
+      - ./data:/app/data
+      - ./styles:/app/styles:ro
+    expose:
+      - "8000"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: video-studio-caddy
+    restart: unless-stopped
+    depends_on:
+      - video-studio
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - DOMAIN=${DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pg_data:
+  caddy_data:
+  caddy_config:

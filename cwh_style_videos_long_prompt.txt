@@ -1,0 +1,135 @@
+Edit the video in the directory mentioned at the end to go live on YouTube (16:9). Its actually a part from my larger youtube video.
+
+- The video.mp4 is recorded horizontally with bad camera audio; synchronize it with the clean audio from audio.mp4 (ignore audio.mp4's video track). Sometimes you will see multiple videos and multiple audios labeled as video1.mp4, audio1.mp4, video2.mp4, audio2.mp4, and so on. cut out retakes/silences, and normalize the audio gain to optimal broadcast loudness (-14 LUFS). You dont need to understand the video from frames as its a talking head video and there is just me sitting on chair. Try to focus more on audio - we have tools like whisper installed already.
+
+- Use the visual aesthetic from the styles folder for the video, Use them as inspiration only keeping graphics clean and minimal. All of those examples are approved as good looking. Those are images but feel free to animate them whenever required. When you are editing the video, try to ensure that the start of the video is my face cam. Do not start with only the visuals. I want people to see my face as much as possible but that doesn't mean that you cannot remove my face or PIP for some time. Feel free to do that if you think that full skin animation will look good, but do not do that for more than 30, 40 seconds.If you have to show something on full screen for more than 30-40 seconds, make sure that circular PIP is intact
+
+- Go to this folder: '<PATH_TO_TOOLS>/Adobe Presets' and use whip blur circular pip transition. CodeWithHarry-pip-transition-14 (Circle LL - Whip Blur) and CodeWithHarry-pip-transition-2 (Circle LR - Whip Blur) has the perfect speeding of my liking (and `CodeWithHarry-pip-transition-13 (Circle LL - Smooth M)` / `-1` for smooth corner PiP). LL is lower left and LR is lower right. Whenever you want me to transition into a circular pip from full screen, place a razor cut on my **`V2` camera track** (`1:1` linked to `A1` mic) and apply the transition on that `V2` clip while placing the background animation/website/news scroll **underneath on `V1`** (reserve `V3` strictly for standalone fullscreen broadcast/cutaway clips when my face is completely hidden). In Premiere Pro Effect Controls, **`Alpha Adjust` (+ `Ellipse Mask`) MUST sit on TOP of `Transform`, and `Drop Shadow` at the BOTTOM** (because Premiere's `<Components>` and `<FilterPresets>` XML uses pull-graph indexing where `Index="0"` is bottom/last and highest `Index` is top/first: `Index="0"` `Drop Shadow`, `Index="1"` `Transform`, `Index="2"` `Alpha Adjust`). Use these transitions LR and LL—they look so good—and while bringing me back to full screen, apply the exact `0.38s` transition in reverse over `clip_end - 0.38s -> clip_end` (reversing the `28% -> 100%` scale, corner-to-center position, circular mask, and `270°` shutter whip blur back to full screen right before the cut to the next full-screen clip; **if you had applied a horizontal flip to the circular PiP, you MUST remove that horizontal flip during this transition back to full screen** so I return to normal unflipped `+100%` orientation at full screen—and likewise start unflipped `+100%` at full screen before flipping into PiP).
+
+1. Do NOT add any captions, subtitles, or text boxes over the talking-head video. Keep texts as minimal as possible in the graphics and with animations that match the explanation. dont put random text badges here and there.
+
+2. Do NOT add top pill badges, metadata headers, or "//" tags at the top of the graphics (such as "MODEL // ..." or "FRONTIER // ..."). Keep only the main headline/metric and the core diagram/chart.
+
+3. Do NOT add a middle HUD/branding bar (no "CODEWITHHARRY // AI ARCHITECTURE", audio dots, or timestamps) between the top visual and bottom talking head.
+
+4. Try to use // as less as possible.
+
+5. Try to use poppins font and futura font and animate as and when apt. But that doesn't mean that you have to use only the Poppins font. Please do not overuse the Poppins font, and feel free to change the font if you think it will make the video look good. Poppins is just my choice but bloating the video with Poppins font will also not make it look good.
+
+6. You dont have to show everything on screen all the time. sometimes keep the video raw with me speaking to the camera with proper zoom-ins and nothing on the screen or minimal required text on the screen.
+
+7. Try to download images from the internet. Use models like Gemini 3.1 flash or nano banana AI-generated images if you feel you can make the video look aesthetically good. Do not use static text and images, try to animate them or create animated versions of them.
+
+8. Whenever I talk about a scientist or personnality, go to the internet to pull their photo online.
+
+9. Whenever I talk about a website. go to the internet and take a smooth scrolling video of that website. Start scrolling immediately as soon as the screen recording shows up (`t = 0.0s`, zero initial freeze—do NOT hold or pause static for 1–2 seconds before scrolling starts). Scroll speed of the website scrolling must be same throughout the video of screen recording. The video should scroll very slowly so that a user can read instead of seeing text moving fast. Try to keep the screenrecording for atleast a few seconds wherever possible so that user can see whats going on (atleast the graphics)
+
+10. Sometimes in the video when required, Animate the same continuous facecam clip from fullscreen to a floating circular PiP with no cuts or cross-dissolves.  Morph into a **perfect circle**, cropped around the face, centered and shoulders visible. Animate position, scale/crop, and corner radius simultaneously using a smooth transition. Make sure I am looking at the screen when doing circular pip, do horizontal flip if you feel I am looking away from the screen. If you feel anything is getting hidden, move the pip to bottom left instead of bottom right but ensure that I am looking at the right. If the PIP is on the bottom left and I'm looking at the left, if the PIP is on the bottom right (use horizontal flip to ensure that). When transitioning from circular PiP back to full screen, if you had applied horizontal flip to the PiP, you MUST remove that horizontal flip during the transition back to full screen so my full-screen video is never left mirrored.
+
+11. If you can make walking/running/moving human cartoons and animate them to make a point, that is highly encouraged
+
+12. When I try to talk about numbers, try to back those numbers with news articles. For instance, if I say that Anthropic is asking for a 1.5 trillion IPO, a news article should be scrolled or a news should be played (if you feel thats natural). Start the scrolling in the screen recording of a news article immediately as soon as it shows up on screen (`t = 0.0s`, zero lead-in delay—never wait 1–2 seconds on a static frame before scrolling begins).
+
+13. Whenever we are talking about a timeline, use the timeline edit as described below. Do not ignore the timeline edit. You have to use it in the videos. It's highly encouraged.:
+
+TIMELINE EDIT:
+
+Build a cinematic motion video built entirely from code. No AI video generators but you can use image generation for backgrounds. Every frame should be drawn with code (HTML canvas is fine) and rendered to an MP4.
+
+INPUTS (attached):
+- Script / voiceover: The timeline section where I am talking about the time
+- Photos of the real people/places/objects being discussed
+- Style references: Match the style of the video but you can be a bit different here if you want. No compulsion to match the style of the other part of the video.
+- Format: 16:9
+
+THE STYLE:
+- The whole video is ONE continuous camera move over one big world: a map, a desk, a board, whatever fits the story. Nothing cuts and no slides change. The camera glides, pushes in on details, pulls back to travel, and dives in again.
+- Motion must feel smooth and filmed. Every start and stop eases in and out. The camera never stops dead: during holds it keeps drifting slowly in the direction it's about to go. Add subtle handheld movement, motion blur on fast moves, film grain, a soft glow and a vignette.
+- Real photos and documents drop onto the world as physical objects (prints, papers, clippings), placed where the story happens.
+
+STORYTELLING AND READABILITY RULES (most important):
+1. One idea per line of narration. Each line gets ONE hero on screen (a photo, a word or a document) and everything else dims back.
+2. Every phrase appears on screen once, never repeated. If the narrator says it, either show it on a real document or type it on screen, never both.
+3. No filler text. Body copy on documents should be soft grey lines that read as paper, not words people try to read.
+4. Big, readable type: hero words very large, labels never tiny. If someone can't read it on a phone in one second, it's too small or there's too much.
+5. Less is more. Leave out decorative clutter (random tape, stamps, memos, extra labels) that isn't part of the story.
+6. Visual moments land exactly on the spoken word: a circle drawn as the word is said, a stamp slamming on the beat.
+
+PROCESS:
+- Before you build, write a beat table: time → narration → the one hero on screen → any on-screen text. Show it to me and ask me anything that's unclear.
+- Take your time. Quality matters more than speed. Prioritise design, smooth movement and clarity over adding more stuff.
+- Before the final render, check your own work: look at stills from every beat and frame sequences of the camera moves. Fix anything that's cluttered, hard to read, overlapping, or that jerks or stops abruptly.
+- Deliver the final MP4 with my voiceover synced, in the exact format above.
+
+
+
+
+Technical Environment & Tooling Instructions:
+- Video-Use Skill & Helpers: Installed at `<PATH_TO_VIDEO_USE>` (read `<PATH_TO_VIDEO_USE>/SKILL.md`). Use `python3 <PATH_TO_VIDEO_USE>/helpers/timeline_view.py` to visually inspect cut boundaries/waveforms and self-evaluate rendered cuts, and reference `helpers/render.py` for 30ms audio fades at every cut boundary to prevent pops.
+- FFmpeg & FFprobe: Installed at `/opt/homebrew/bin/ffmpeg` and `/opt/homebrew/bin/ffprobe` (v8.1.2). Use FFT envelope cross-correlation on 16kHz mono WAVs to find the exact sync offset between audio and video
+- Hinglish Transcription (Hindi + English mix): Use Python `faster_whisper` with the locally cached model `"mobiuslabsgmbh/faster-whisper-large-v3-turbo"` (`local_files_only=True`, `device="cpu"`, `compute_type="int8"`). First slice normalized audio into active speech utterances using 20ms RMS dB thresholding so timestamps never drift across silences. Transcribe each utterance with `word_timestamps=True`, `condition_on_previous_text=False`, and pass a bilingual Hindi+English `initial_prompt` matching the video's technical vocabulary (reference `script.txt` if present).
+- Animated Graphics & Overlays:
+  - Remotion (v4): Pre-installed at `<PATH_TO_REMOTION_PROJECT>/node_modules` (symlink `node_modules` instead of running `npm install` from scratch).
+  - HyperFrames (`v0.8.200`): Installed at `"~/Library/Application Support/HyperFrames/agent-cli/bin/hyperframes"` with cached components in `~/.hyperframes/cache` and skills in `/Applications/HyperFrames.app/Contents/Resources/app.asar.unpacked/vendor/`.
+- Website Scrolling & Assets: Python `playwright` and `/opt/homebrew/bin/yt-dlp` are installed locally—use headless Playwright to record smooth high-FPS scrolling videos of any websites mentioned, and fetch high-res photos of personalities/scientists online.
+- Pre-Built Verified Python Utilities (`<PATH_TO_TOOLS>/` — **FIRST read `<PATH_TO_TOOLS>/README.md` and import or run `--help` on the modules in `Tools/python_utils/` instead of writing boilerplate from scratch**):
+  1. `sync_audio_video.py`: Sub-ms 16kHz FFT envelope A/V sync (`compute_sync_offset`, `export_synced_clean_wav`, `mux_synced_master`) for single or multi-part `video*.mp4` + `audio*.mp4` recordings.
+  2. `transcribe_hinglish_fast.py`: 6-worker parallel cached `faster-whisper-large-v3-turbo` Hinglish transcriber with 20ms RMS utterance slicing + Scribe JSON output.
+  3. `edl_silence_cutter.py`: 48kHz RMS breath-valley snapping (`snap_start_to_valley`, `snap_end_to_valley`), internal dead-silence splitter (`split_internal_silences`), alternating jump-cut zoom planner (`build_snapped_segments`), and RMS-annotated phrase dumper (`dump_utterance_phrases`).
+  4. `whip_pip_compositor.py`: Resolution-independent (`4K 3840x2160` & `1080p`) `WhipPipCompositor` matching `CodeWithHarry-pip-transition-2` (`LR`) & `-14` (`LL`): `0.38s` `270°` shutter whip-blur entry, reverse `clip_end - 0.38s` exit (always removing any `hflip` horizontal flip when returning from circular PiP back to full screen so full-screen frames are unflipped), `0.40s` `LL <-> LR` `composite_corner_glide`, 3-channel hair-safe `clean_neon_sign_rgb`, and `build_zoom_vf`.
+  5. `audio_mastering.py`: `audit_cut_valleys`, `assemble_speech_with_30ms_fades`, `-26 dB` transient-aligned `mix_transient_aligned_sfx`, and two-pass `-14.0 LUFS` (`TP <= -1.0 dBTP`) `master_two_pass_14lufs`.
+  6. `record_website_scroll.py`: Headless Playwright constant-`px_per_frame` 4K (`device_scale_factor=2`) / 1080p slow live-website scroll recorder (start scrolling on frame `0` at `t = 0.0s` with zero initial freeze).
+  7. `editorial_news_scroller.py`: Native-4K (`device_scale_factor=2`) publication-authentic scrolling news article builder & recorder (`reuters`, `cnbc`, `ft`, `wsj`, `fortune`, `nyt`, `guardian`, `bloomberg`) with automatic `pip_side` (`LR`/`LL`) safe-zone margins and animated `<mark class="hl">` yellow highlight sweeps (**always pass `hold_lead_s=0.0`** so news scrolling begins immediately on frame `0` with zero 1–2s static delay).
+  8. `fetch_portraits.py`: High-resolution Wikipedia PageImages + Search portrait downloader (`fetch_wiki_portrait`) for scientists, founders, and personalities.
+  9. `render_edl_master.py`: Multi-worker (`ProcessPoolExecutor`) cached 4K/1080p master segment renderer (`render_edl_master`) supporting multi-source A-roll, standalone `broadcast_clip` cutaways, `whip` / `corner_glide` / `continuous_morph` PiP, outgoing overlay frame holds during reverse whip-out, chapter transitions (`paper_tear`, `zoom_slide`, `film_burn`), lossless concat + AAC 320k mux, and `extract_qa_contact_sheet` verification grids.
+  10. `premiere_exporter.py` (single-source) & `multisource_premiere_exporter.py` (multi-source `video 1.mp4`, `video 2.mp4`, ... + external broadcast cutaways): Native Premiere Pro 2026 `.prproj` + FCP7 `.xml` + `EDITOR_GUIDE.md` exporters using `_premiere_2026_skeleton.xml.gz` and `PrfpsetInjector`.
+  11. `fix_prfpset_order.py`: Audits and fixes (`--fix`) `<FilterPresets>` pull-graph effect order across `.prfpset` preset packs so `Alpha Adjust` / `Crop` always executes above `Transform` and `Drop Shadow` executes last.
+
+
+More instructions:
+
+- Add sound effects wherever possible. They make the video engaging. The click sound effect, whoosh sound effect, tick sound effect, cross sound effect. Use the music from the styles folder
+
+- If the source video is in 4k, edit it in 4k, not 1080p
+
+- As for the transitions, firstly use it only when absolutely required. try to use tearing animated paper transition, whoosh, film burn, zoom slide with sound ensuring the transitions sound is very minimal and video is the focus. Feel free to try any other transition you feel is apt
+
+- Preserve context: Keep the segment's original meaning and narrative flow. Don't remove pauses that are important for emphasis or cut sentences mid-thought.
+
+- Use restrained motion graphics: Show graphics only when they help explain the current point. Let them enter and exit smoothly, and leave the screen clean when they're unnecessary.
+
+- Keep the ending natural: Don't invent an intro, outro, or call to action. Preserve the segment's natural beginning and ending unless the footage requires a small adjustment.
+
+- If you find script.txt, that script was followed to create the video, you can reference it if its helpful
+
+- After everything is done, create a folder called `premiere_[video_title]` exporting a Premiere Pro 2026 timeline using `Tools/python_utils/multisource_premiere_exporter.py` (or `premiere_exporter.py` for single-source). This Premiere Pro timeline must reference the original `video*.mp4` and `audio*.mp4` masters:
+  - **Preset-Native Track Hierarchy**: Place all PiP background animations, cartoons, scrolling websites, news articles, and B-roll on **`V1` (bottom track, underneath `V2`)**; place my talking-head camera spine on **`V2` (above `V1`, `<Link>`-grouped 1:1 to `A1` clean mic)**, automatically razor-splitting `V2+A1` at every PiP start/end frame so every PiP window aligns to an exact `V2` clip cut (with Rose color label `0` on pre-applied PiP clips and **zero** duplicate `V3` PiP subclips—so dropping any `CodeWithHarry-pip-transition-*` preset onto a clean `V2` clip shrinks me over `V1` cleanly); place standalone fullscreen broadcast/interview cutaways on **`V3` (`1:1` linked to `A2` dialogue)**; place non-overlapping SFX on `A3` (`A2` if no external dialogue); and place the continuous music bed on `A4` (`A3` if no external dialogue).
+  - **Direct `.prfpset` Injection & Pull-Graph Effect Order**: Directly clone the 3 native `PremiereData Version="3"` effects from `Tools/Adobe Presets/CodeWithHarry-PIP-Transitions-Searchable.prfpset` onto `V2` PiP clips via `PrfpsetInjector` (never leave a README note asking me to drag the preset myself). **CRITICAL**: Premiere Pro serializes `<ComponentChain><Components>` (in `.prproj`) and `<FilterPresets>` (in `.prfpset`) in **pull-graph order** (`Index="0"` = bottom of Effect Controls / runs last; highest `Index` = top of Effect Controls / runs first), so `<Components>` **MUST** be ordered `Index="0"` `AE.ADBE Drop Shadow`, `Index="1"` `AE.ADBE Geometry2` (`Transform` with `270°` Shutter Angle), `Index="2"` `AE.ADBE Alpha Adjust` (+ `AE.ADBE AEMask2` circular mask)—producing **`Alpha Adjust` (top) -> `Transform` (middle) -> `Drop Shadow` (bottom)** in Effect Controls across entry (`0s -> 0.38s`), corner glide, settled hold, and reverse exit (`clip_end - 0.38s -> clip_end`). Whenever horizontal flip (`hflip`) was applied to the circular PiP (`Scale Width = -28%`), `Transform` `Scale Width` (`ParameterID="4"`) **MUST remove that horizontal flip** during the `clip_end - 0.38s -> clip_end` reverse exit back to `+100%` (and start unflipped at `+100%` on entry before flipping to `-28%` inside the whip blur—never leave full-screen frames at `-100%` mirrored).
+  - **Premiere Pro 2026 C++ Schema & Loudness Rules**: Enforce zero inline `ObjectID` attributes outside `ProjectViewState.List` (all `ObjectID` elements must be top-level children of `<PremiereData Version="3">`), zero overlapping `TrackItem`s on any track (`cur_start >= prev_end`), full `AudioTrack` + `Fader`/`Meter`/`Panner` + `AudioTrackInlet/Sources` cloning when adding `A4`, and `ebur128` clip `<Gain>` balancing (boost raw `A1` mic towards `-16.5 LUFS` capped strictly at `-1.0 dBFS` peak, attenuate background music `26–28 LU` below `A1` dialogue, and scale SFX proportionally). Export an FCP7 `.xml` backup alongside `.prproj`, ensure zero missing media, and if Adobe Premiere Pro is installed locally, open the `.prproj` and verify visually at a settled PiP timestamp (`t >= clip_start + 0.50s`) that the circular corner PiP renders cleanly over `V1`.
+
+- Use b rolls from '<PATH_TO_B_ROLLS>'. The name is indicative of whats in the b roll 
+
+
+
+Mistakes to avoid: 
+
+- Do not make me look away from the screen when doing pip. If I am looking at the right and placed bottom right, you need to apply horizontal flip—and when transitioning from circular PiP back to full screen, ALWAYS remove that horizontal flip so my full-screen video returns to normal unflipped orientation (never leave full screen mirrored)
+
+- Do not wait 1–2 seconds before starting the scroll in a news article or website screen recording—start scrolling immediately on frame `0` (`t = 0.0s`, `hold_lead_s = 0.0`) the instant the screen recording appears on screen
+
+- Do not edit and render in 1080p if the source footage is 4k 
+
+- In circular PiP, cleanly extend the studio wall gradient over the background neon sign above my head so no sliced neon text touches the circle rim—make sure wall color samples are taken strictly outside my hair across head movements and masked using all 3 RGB channels (`max(R, G, B)`), then visually inspect a 4K close-up of the PiP to ensure zero dark smudges or hair clipping.
+
+- Do not leave silence between the cuts. My videos are fast paced so even a slight silence between the clips can make user experience bad. Use zoom ins to hide a bad cut because sometimes I cut the naturally spoken sentence into two parts which was supposed to be spoken in one go 
+
+- In the exported Premiere Pro (`.prproj`) project and `.prfpset` presets: (1) do NOT place animations on `V2` above my `V1` camera (animations go on `V1` **underneath** my `V2` camera so `V2` PiP sits visibly on top of `V1`), (2) do NOT put `Alpha Adjust` below `Transform` in Effect Controls (in `<Components>` and `<FilterPresets>`, `Index="0"` MUST be `Drop Shadow`, `Index="1"` `Transform`, and `Index="2"` `Alpha Adjust`—otherwise `Transform` shrinks the clip into the `28%` corner *before* the centered `(1920, 1080)` circle mask runs, wiping my PiP out to `0%` opacity!), (3) do NOT skip applying my `.prfpset` Circular Whip-Blur preset effects on `V2` PiP clips or create duplicate `V3` PiP subclips, (4) do NOT leave `Transform` `Scale Width` horizontally flipped (`-100%`) when transitioning from circular PiP back to full screen (always remove the horizontal flip back to `+100%`), and (5) do NOT leave background music too loud in Premiere (always measure with `ebur128`, boost `A1` speech `<Gain>` safely up to `-1.0 dBFS` peak ceiling, and attenuate music `26–28 LU` below `A1` dialogue).
+
+- Try to capitalize words wherever possible while you insert text. for instance never write "claude" write "Claude". Dont write "give me a transcript", write "Give me a transcript". only when you feel something needs to be in full lowercase like a function in python or some code, use lowercase otherwise capitalized words usually look good.
+
+Directory: '<PATH_TO_YOUR_VIDEO_DIRECTORY>'
+
+Video Specific Instructions:
+<Add any video-specific instructions here (e.g., which files to edit, style tweaks, or anything to blur/omit).>
+
+I have pointed out the video editing instructions by specifically saying "video editing instruction". make sure you understand the instruction and then cut that out and dont include in the video

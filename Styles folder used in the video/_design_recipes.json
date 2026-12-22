@@ -1,0 +1,210 @@
+{
+  "_instructions": "CRITICAL FOR AI VIDEO EDITOR: (1) First check which image/video files ACTUALLY EXIST on disk in 9x16_vertical/, 16x9_widescreen/, and motion_examples_mp4/. Harry deleted the styles he disliked — ONLY use recipes whose file prefixes survived on disk! (2) Enforce Harry's Hard Anti-Bloat Rules on every frame: NO top pill badges or metadata eyebrows, NO HUD or branding bars ('CODEWITHHARRY', 'CHAPTER', 'DWG', etc.), NO '//' separators, and radical text minimalism (1 metric/headline + 1 clean core visual with 60-70% open grid negative space).",
+  "hard_visual_prohibitions": [
+    "NEVER add top pill badges, eyebrow labels, or metadata headers above the main headline/metric.",
+    "NEVER add middle, top, or bottom HUD bars, corner coordinates, DWG stamps, or creator branding bars.",
+    "AVOID '//' separators anywhere on screen.",
+    "Keep text radically minimal: 1 bold metric or 1-3 word headline + 1 clean diagram, chart, or 2-3 line code focus, leaving 60-70% open light-grid breathing room."
+  ],
+  "aspect_ratios": {
+    "9x16": {
+      "width": 1080,
+      "height": 1920,
+      "safe_zones_px": { "top": 200, "bottom": 220, "left": 88, "right": 88 },
+      "use_case": "YouTube Shorts, Instagram Reels, vertical coding hooks & explainers"
+    },
+    "16x9": {
+      "width": 1920,
+      "height": 1080,
+      "safe_zones_px": { "top": 110, "bottom": 120, "left": 150, "right": 150 },
+      "use_case": "YouTube long-form tutorials, system design deep dives, tech launches"
+    }
+  },
+  "directions": {
+    "d01_braun_swiss_orange": {
+      "name": "Braun / Teenage Engineering Industrial Lab",
+      "vibe": "Matte alabaster hardware studio, multi-tier millimeter graph lines, minimal white ceramic cards, International Orange laser indicator.",
+      "palette": {
+        "canvas_bg": "#F3F4F7",
+        "card_surface": "#FFFFFF",
+        "grid_major": "rgba(17, 21, 28, 0.065)",
+        "grid_minor": "rgba(17, 21, 28, 0.025)",
+        "text_primary": "#11151C",
+        "text_secondary": "#646B78",
+        "accent_primary": "#FF5500"
+      },
+      "grid_spec": "96px major / 24px minor square engineering grid",
+      "fonts": {
+        "display": "Inter (800, tracking -0.055em)",
+        "code": "JetBrains Mono (600)",
+        "sublabel": "IBM Plex Mono (600, uppercase, tracking 0.16em)"
+      },
+      "card_shadow_css": "0 24px 60px rgba(17, 21, 28, 0.06)"
+    },
+    "d02_vercel_blueprint_cobalt": {
+      "name": "Vercel / Geist Architectural Blueprint",
+      "vibe": "Crisp white architectural paper, 72px grid with intersection dots, borderless-header white diff & node cards, Electric Cobalt & Emerald.",
+      "palette": {
+        "canvas_bg": "#FAFAFA",
+        "card_surface": "#FFFFFF",
+        "grid_line": "rgba(9, 9, 11, 0.04)",
+        "intersection_dot": "#C8C8D0",
+        "text_primary": "#09090B",
+        "text_secondary": "#71717A",
+        "accent_primary": "#0055FF",
+        "accent_positive": "#059669"
+      },
+      "grid_spec": "72px architectural hairlines + 1.6px intersection dots",
+      "fonts": {
+        "display": "Inter (800, tracking -0.05em)",
+        "code": "JetBrains Mono (500, 600)"
+      },
+      "card_shadow_css": "0 28px 64px rgba(9, 9, 11, 0.07)"
+    },
+    "d03_warm_editorial_paper": {
+      "name": "Warm Archival Editorial Paper",
+      "vibe": "Warm cream drafting vellum, sculptural Instrument Serif headlines with italic emphasis, minimal code/proportion cards, Terracotta accent.",
+      "palette": {
+        "canvas_bg": "#FBF8F3",
+        "card_surface": "#FFFDF9",
+        "grid_line": "rgba(28, 25, 23, 0.055)",
+        "text_primary": "#1C1917",
+        "text_secondary": "#78716C",
+        "accent_primary": "#D94E28"
+      },
+      "grid_spec": "64px warm sandstone drafting grid",
+      "fonts": {
+        "display": "Instrument Serif (400 regular + italic)",
+        "code": "JetBrains Mono (500, 600)",
+        "sublabel": "IBM Plex Mono (500, uppercase, tracking 0.14em)"
+      },
+      "card_shadow_css": "0 24px 54px rgba(28, 25, 23, 0.05)"
+    },
+    "d04_frosted_ice_glass": {
+      "name": "Frosted Optical Ice Glass",
+      "vibe": "Cool ice-porcelain gradient with 48px millimeter grid, translucent frosted white glass cards with 2px pure white specular borders.",
+      "palette": {
+        "canvas_bg": "radial-gradient(circle at 50% 25%, #F8FBFF 0%, #EAF1F8 100%)",
+        "card_surface": "rgba(255, 255, 255, 0.72) with backdrop-filter: blur(24px)",
+        "card_border": "2px solid #FFFFFF",
+        "text_primary": "#0F172A",
+        "text_secondary": "#64748B",
+        "accent_primary": "#FF5A1F",
+        "accent_secondary": "#0284C7"
+      },
+      "grid_spec": "48px slate millimeter grid",
+      "fonts": {
+        "display": "Plus Jakarta Sans (800, tracking -0.045em)",
+        "sublabel": "Plus Jakarta Sans (700, uppercase, tracking 0.14em)"
+      }
+    },
+    "d05_neo_brutalist_zine": {
+      "name": "Minimal Neo-Brutalist Developer Zine",
+      "vibe": "Punchy high-retention coding hooks: off-white dot-grid paper, bold 3.5px solid black borders, hard 10px offset shadows, vibrant acid-yellow & mint cards.",
+      "palette": {
+        "canvas_bg": "#F7F7F2",
+        "ink_border": "#111111",
+        "accent_yellow": "#FFE600",
+        "accent_mint": "#A7F3D0",
+        "accent_emerald": "#059669"
+      },
+      "grid_spec": "36px warm grey dot-matrix (#BDBDB2)",
+      "fonts": {
+        "display": "Space Grotesk (700, tracking -0.04em)",
+        "code": "JetBrains Mono (700)"
+      },
+      "card_shadow_css": "10px 10px 0px #111111 (border: 3.5px solid #111111)"
+    },
+    "d06_cad_cyanotype_light": {
+      "name": "Clean Light CAD Whiteprint Schematic",
+      "vibe": "Borderless pale-cyan millimeter schematic grid with clean geometric pointer, Docker size cutaway, and linear Git DAG diagrams (no outer border or stamps).",
+      "palette": {
+        "canvas_bg": "#F3F8FC",
+        "card_surface": "#FFFFFF",
+        "grid_major": "rgba(2, 132, 199, 0.11)",
+        "grid_minor": "rgba(2, 132, 199, 0.04)",
+        "text_primary": "#0C2338",
+        "accent_primary": "#0284C7",
+        "accent_secondary": "#F59E0B"
+      },
+      "grid_spec": "80px major / 16px minor cyan schematic grid (full-bleed, zero border clutter)",
+      "fonts": {
+        "display": "Space Grotesk (700)",
+        "sublabel": "IBM Plex Mono (600, uppercase)"
+      }
+    },
+    "d07_emerald_quant_telemetry": {
+      "name": "Clean Quant / Benchmark Telemetry Light",
+      "vibe": "Crisp pearl-slate coordinate grid with single-metric emerald smooth curves, minimal 2-bar latency comparisons, and clean radial footprint gauges.",
+      "palette": {
+        "canvas_bg": "#F8FAFC",
+        "card_surface": "#FFFFFF",
+        "grid_major": "rgba(15, 23, 42, 0.055)",
+        "text_primary": "#0F172A",
+        "text_secondary": "#64748B",
+        "accent_primary": "#059669"
+      },
+      "grid_spec": "64px cool-slate telemetry grid",
+      "fonts": {
+        "display": "Inter (800, tracking -0.055em)",
+        "sublabel": "JetBrains Mono (600, uppercase)"
+      }
+    },
+    "d08_swiss_kinetic_limestone": {
+      "name": "International Swiss Modular Limestone",
+      "vibe": "Gallery limestone 120px grid with bold grotesque typography, 3-part architectural pillars, and surgical Crimson Red focal accents.",
+      "palette": {
+        "canvas_bg": "#F2F2EE",
+        "surface_contrast": "#FFFFFF",
+        "grid_line": "rgba(17, 17, 17, 0.075)",
+        "text_primary": "#111111",
+        "text_muted": "#A3A39E",
+        "accent_primary": "#E62E2D"
+      },
+      "grid_spec": "120px Swiss modular grid",
+      "fonts": {
+        "display": "Inter (800, 900, tracking -0.05em)",
+        "sublabel": "IBM Plex Mono (600)"
+      }
+    },
+    "d09_macos_ide_indigo": {
+      "name": "Minimal Light Code Spotlight & Indigo Dot-Matrix",
+      "vibe": "Soft indigo dot-matrix canvas with borderless white floating code cards, blurred/dimmed surrounding context lines (0.22 opacity), and crisp Indigo active focus.",
+      "palette": {
+        "canvas_bg": "#F4F5FB",
+        "card_surface": "#FFFFFF",
+        "dot_matrix": "#C7CEEA",
+        "text_primary": "#1E1B4B",
+        "accent_primary": "#4F46E5"
+      },
+      "grid_spec": "32px soft indigo dot-matrix",
+      "fonts": {
+        "display": "Inter (800)",
+        "code": "JetBrains Mono (600)"
+      }
+    },
+    "d10_tactile_3d": {
+      "name": "Photorealistic Tactile 3D Studio Keynote Hardware",
+      "vibe": "Ultra-minimal 3D physical metaphors on light architectural grids: ceramic keycaps, frosted optical compiler layers, cobalt glass nodes, brushed aluminum vernier calipers, white GPU blades, mechanical split-flaps, and luminous white PCBs paired with a single bold metric.",
+      "usage_note": "Use for high-production hook frames, metric payoffs, or B-roll metaphors with zero extra badges or HUD clutter."
+    }
+  },
+  "motion_choreography": {
+    "fps": 60,
+    "codec": "libx264 -crf 18 -pix_fmt yuv420p",
+    "easing_functions": {
+      "easeOutCubic": "1 - Math.pow(1 - t, 3)",
+      "easeOutExpo": "t === 1 ? 1 : 1 - Math.pow(2, -10 * t)",
+      "spring_snappy": "1 - Math.exp(-6.5 * t) * Math.cos(9.5 * t)"
+    },
+    "timing_pattern": "0.0s-0.5s container/grid settle -> 0.4s-2.5s primary metric/code/trace animation -> >=1.2s clean final hold (zero top pills, zero HUD bars, zero '//')",
+    "examples_map": {
+      "m01_braun_swiss_orange__odometer_caliper": "Rolling numeric counter + sliding vernier needle lock (#FF5500)",
+      "m02_vercel_blueprint__code_refactor_spotlight": "Active code highlight gliding from sequential await to Promise.all()",
+      "m03_frosted_ice_glass__system_packet_flow": "Minimalist node reveal + animated SVG packet pulses along bezier traces",
+      "m04_neo_brutalist_zine__benchmark_race": "Clean horizontal benchmark bar race across dot-grid",
+      "m05_warm_editorial_paper__attention_matrix": "Masked serif headline + causal attention matrix illumination",
+      "m06_swiss_kinetic_limestone__systems_hook": "Pure baseline-masked Swiss kinetic typography reveal with crimson focal dot (zero branding bars)"
+    }
+  }
+}
