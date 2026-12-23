@@ -478,6 +478,12 @@
         zipLink.href = withTokenParam(`/api/jobs/${encodeURIComponent(job.id)}/zip`);
         actions.appendChild(zipLink);
       }
+      if (job.can_retry) {
+        const retryBtn = el("button", "ghost-btn", "Retry");
+        retryBtn.type = "button";
+        retryBtn.addEventListener("click", () => retryJob(job.id));
+        actions.appendChild(retryBtn);
+      }
       if (job.status === "queued" || job.status === "processing") {
         const cancelBtn = el("button", "ghost-btn danger", job.status === "processing" ? "Stop" : "Cancel");
         cancelBtn.type = "button";
@@ -605,6 +611,29 @@
   function schedulePolling(delayMs) {
     if (state.pollTimer) clearTimeout(state.pollTimer);
     state.pollTimer = setTimeout(fetchJobs, delayMs);
+  }
+
+  async function retryJob(jobId) {
+    const headers = authHeaders();
+    const liveAiKey = (els.aiApiKeyInput && els.aiApiKeyInput.value ? els.aiApiKeyInput.value.trim() : "") || state.aiKey;
+    if (liveAiKey) headers["X-AI-Api-Key"] = liveAiKey;
+    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/retry`, {
+      method: "POST",
+      headers,
+    });
+    if (res.status === 401) {
+      window.location.href = "/login?next=/";
+      return;
+    }
+    if (!res.ok) {
+      const txt = await res.text();
+      let detail = "Could not retry job.";
+      try { detail = JSON.parse(txt).detail || detail; } catch {}
+      showError(detail);
+      return;
+    }
+    fetchJobs();
+    fetchQueueStatus();
   }
 
   async function purgeJobMedia(jobId) {

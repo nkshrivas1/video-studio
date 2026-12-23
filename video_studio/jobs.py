@@ -46,14 +46,23 @@ def utc_now_iso() -> str:
 
 def _is_transient_error(exc: Exception) -> bool:
     msg = f"{type(exc).__name__}: {exc}".lower()
-    if any(k in msg for k in ("invalid", "unsupported", "no valid video stream", "too short", "cancelled")):
+    # Never retry OOM kills, SIGKILL, FFmpeg timeouts, or invalid inputs — retrying loops the same crash!
+    if any(
+        k in msg
+        for k in (
+            "invalid", "unsupported", "no valid video stream", "too short", "cancelled",
+            "out of memory", "sigkill", "rc=-9", "ffmpeg timed out", "timeoutexpired",
+            "base jump-cut render failed", "chunked cut", "motion graphics encode failed",
+            "audio/sfx mix failed", "no space left", "permission denied",
+        )
+    ):
         return False
     return any(
         k in msg
         for k in (
-            "timeout", "timed out", "connection", "temporary", "network",
-            "endpoint", "throttl", "rate limit", "http 5", "http 429",
-            "s3", "botocore", "broken pipe", "reset by peer",
+            "connection reset", "connection refused", "connection aborted",
+            "temporary failure", "throttl", "rate limit", "http 5", "http 429",
+            "broken pipe", "reset by peer", "endpointconnectionerror",
         )
     )
 
@@ -90,6 +99,7 @@ class JobManager:
         max_retries: int = 2,
         job_timeout_sec: float | None = None,
         queue_timeout_sec: float | None = None,
+        auto_retry: bool | None = None,
     ) -> None:
         self.data_dir = Path(data_dir)
         self.uploads_dir = self.data_dir / "uploads"
@@ -104,6 +114,10 @@ class JobManager:
         self.heartbeat_interval_sec = max(1.0, float(heartbeat_interval_sec))
         self.lease_ttl_sec = max(10.0, float(lease_ttl_sec))
         self.default_max_retries = max(0, min(5, int(max_retries)))
+        if auto_retry is None:
+            self.auto_retry = os.environ.get("AUTO_RETRY_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
+        else:
+            self.auto_retry = bool(auto_retry)
         self.job_timeout_sec = max(5.0, float(job_timeout_sec if job_timeout_sec is not None else os.environ.get("JOB_TIMEOUT_SEC", "900")))
         self.queue_timeout_sec = max(5.0, float(queue_timeout_sec if queue_timeout_sec is not None else os.environ.get("QUEUE_TIMEOUT_SEC", "1800")))
         self.instance_id = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
@@ -503,6 +517,7 @@ class JobManager:
             "user_active_jobs": int(user_active),
             "queue_full": int(queued) >= self.max_queue_size,
             "s3_enabled": self.s3.enabled,
+            "auto_retry": self.auto_retry,
             "job_timeout_sec": int(self.job_timeout_sec),
             "queue_timeout_sec": int(self.queue_timeout_sec),
             "pg_outbox_pending": int(outbox_pending),
@@ -996,7 +1011,8 @@ class JobManager:
         for r in rows:
             jid = r["id"]
             can_retry = (
-                int(r["attempt_count"] or 0) <= int(r["max_retries"] if r["max_retries"] is not None else 2)
+                self.auto_retry
+                and int(r["attempt_count"] or 0) <= int(r["max_retries"] if r["max_retries"] is not None else 2)
                 and (bool(r["s3_input_key"]) or Path(r["source_path"]).is_file())
             )
             if can_retry:
@@ -1090,6 +1106,13 @@ class JobManager:
         options = json.loads(row["options_json"]) if row["options_json"] else {}
         s3_outputs = json.loads(row["s3_output_keys_json"]) if row["s3_output_keys_json"] else {}
         pos = (queue_pos or {}).get(row["id"]) if row["status"] == "queued" else None
+        s3_in = row["s3_input_key"] or ""
+        src_exists = bool(row["source_path"]) and Path(row["source_path"]).is_file()
+        can_manual_retry = (
+            row["status"] in ("failed", "cancelled")
+            and not bool(row["media_purged"])
+            and (bool(s3_in) or src_exists)
+        )
         return {
             "id": row["id"],
             "original_name": row["original_name"],
@@ -1102,6 +1125,7 @@ class JobManager:
             "s3_outputs": s3_outputs,
             "error": row["error"],
             "error_code": row["error_code"] or "",
+            "can_retry": can_manual_retry,
             "worker_id": row["worker_id"] or "",
             "heartbeat_at": row["heartbeat_at"],
             "attempt_count": int(row["attempt_count"] or 0),
@@ -1198,6 +1222,50 @@ class JobManager:
             ev.set()
         self._sync_job_to_pg(job_id)
         return True
+
+    def retry_job(self, job_id: str, *, ai_api_key: str = "", user_id: str = "") -> dict | None:
+        """Manually re-queue a failed or cancelled job if its source file is still available."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM jobs WHERE id = ?", (job_id,)
+            ).fetchone()
+        if not row:
+            return None
+        if row["status"] not in ("failed", "cancelled"):
+            raise ValueError("Only failed or cancelled jobs can be retried.")
+        s3_in = row["s3_input_key"] or ""
+        src_path = Path(row["source_path"]) if row["source_path"] else None
+        if bool(row["media_purged"]) or (not s3_in and not (src_path and src_path.is_file())):
+            raise ValueError("Source video file is no longer available. Please upload it again.")
+
+        self.check_queue_capacity(user_id=user_id or row["user_id"] or "")
+        now = utc_now_iso()
+        new_exp = time.time() + self.file_retention_minutes * 60
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE jobs
+                SET status = 'queued',
+                    progress = 0,
+                    stage = 'Queued (manual retry)',
+                    error = NULL,
+                    error_code = '',
+                    cancel_requested = 0,
+                    worker_id = '',
+                    lease_expires_at = NULL,
+                    next_retry_at = NULL,
+                    expires_at = ?,
+                    updated_at = ?
+                WHERE id = ? AND status IN ('failed', 'cancelled')
+                """,
+                (new_exp, now, job_id),
+            )
+            self._conn.commit()
+        if ai_api_key:
+            self._ephemeral_ai_keys[job_id] = ai_api_key
+        self._sync_job_to_pg(job_id)
+        self._queue.put(job_id)
+        return self.get_job(job_id)
 
     def get_analytics(
         self,
@@ -1610,6 +1678,9 @@ class JobManager:
                             error_code="job_timeout",
                             clear_lease=True,
                         )
+                        # Keep S3/local source until retention expires so user can click Retry manually
+                        if s3_input_key and src.name.startswith(f"s3_{job_id}_") and src.exists():
+                            src.unlink(missing_ok=True)
                     else:
                         self._update_job(
                             job_id,
@@ -1619,14 +1690,19 @@ class JobManager:
                             error_code="cancelled",
                             clear_lease=True,
                         )
-                    if src.exists():
-                        src.unlink(missing_ok=True)
-                    if s3_input_key and self.s3.enabled:
-                        self.s3.delete_object(s3_input_key)
+                        if src.exists():
+                            src.unlink(missing_ok=True)
+                        if s3_input_key and self.s3.enabled:
+                            self.s3.delete_object(s3_input_key)
                 else:
                     attempts = int(row.get("attempt_count") or 1)
                     max_r = int(row.get("max_retries") if row.get("max_retries") is not None else self.default_max_retries)
-                    can_retry = _is_transient_error(exc) and attempts <= max_r and (bool(s3_input_key) or src.is_file())
+                    can_retry = (
+                        self.auto_retry
+                        and _is_transient_error(exc)
+                        and attempts <= max_r
+                        and (bool(s3_input_key) or src.is_file())
+                    )
                     if can_retry:
                         backoff = min(60.0, 2.0 ** attempts)
                         with self._lock:
@@ -1653,11 +1729,21 @@ class JobManager:
                                 ),
                             )
                             self._conn.commit()
+                        print(
+                            f"[jobs] Retrying job {job_id} in {int(backoff)}s (attempt {attempts}/{max_r}): {str(exc)[:200]}",
+                            flush=True,
+                        )
                         self._sync_job_to_pg(job_id)
                         self._queue.put(job_id)
                     else:
-                        if s3_input_key and self.s3.enabled:
-                            self.s3.delete_object(s3_input_key)
+                        print(
+                            f"[jobs] Job {job_id} failed ({_classify_error(exc)}): {str(exc)[:300]} — manual retry available until retention expires.",
+                            flush=True,
+                        )
+                        # Keep S3/local input intact until file_retention_minutes expires so the user can click Retry!
+                        # Only remove the temporary downloaded copy created for this S3 run.
+                        if s3_input_key and src.name.startswith(f"s3_{job_id}_") and src.exists():
+                            src.unlink(missing_ok=True)
                         self._update_job(
                             job_id,
                             status="failed",
@@ -1666,8 +1752,6 @@ class JobManager:
                             error_code=_classify_error(exc),
                             clear_lease=True,
                         )
-                        if src.exists():
-                            src.unlink(missing_ok=True)
             finally:
                 job_timer.cancel()
                 hb_stop.set()

@@ -71,7 +71,7 @@ def test_hashed_sessions_and_hmac_otp_and_rate_limit(tmp_path: Path):
 
 
 def test_atomic_claim_prevents_duplicate_execution_and_reaps_stale_leases(tmp_path: Path):
-    jm = _make_manager(tmp_path, lease_ttl_sec=10.0, max_retries=2)
+    jm = _make_manager(tmp_path, lease_ttl_sec=10.0, max_retries=2, auto_retry=True)
     admin = jm.auth.get_first_admin()
     dummy = tmp_path / "sample.mp4"
     dummy.write_bytes(b"fake")
@@ -201,5 +201,12 @@ def test_queue_and_job_timeouts_prevent_runaway_jobs(tmp_path: Path, monkeypatch
     after = jm.get_job(jh["id"])
     assert after["status"] == "failed"
     assert after["error_code"] == "job_timeout"
-    assert not run_src.exists()
+    assert after["can_retry"] is True
+    assert run_src.exists()
+
+    # Manual retry resets progress to 0 and re-queues cleanly (never auto-retries)
+    retried = jm.retry_job(jh["id"], user_id=admin["id"])
+    assert retried["status"] == "queued"
+    assert retried["progress"] == 0
+    assert retried["error_code"] == ""
 

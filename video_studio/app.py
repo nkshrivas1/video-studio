@@ -967,6 +967,31 @@ def cancel_job(job_id: str, user: dict = Depends(require_user)) -> dict:
     return {"cancelled": True, "id": job_id}
 
 
+@app.post("/api/jobs/{job_id}/retry")
+def retry_job(
+    job_id: str,
+    x_ai_api_key: str | None = Header(default=None),
+    user: dict = Depends(require_user),
+) -> dict:
+    job = job_manager.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    _assert_job_access(job, user)
+    try:
+        retried = job_manager.retry_job(
+            job_id,
+            ai_api_key=(x_ai_api_key or "").strip(),
+            user_id=user["id"],
+        )
+    except QueueLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not retried:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return retried
+
+
 @app.post("/api/jobs/{job_id}/purge-media")
 def purge_job_media(job_id: str, user: dict = Depends(require_user)) -> dict:
     job = job_manager.get_job(job_id)
