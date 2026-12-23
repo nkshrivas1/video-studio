@@ -1,0 +1,130 @@
+name: CI & Deploy Video Studio
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: video-studio-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test & Validate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: video_studio
+    env:
+      DB_BACKEND: sqlite
+      POSTGRES_URL: ""
+      S3_BUCKET: ""
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            video_studio/requirements.txt
+            video_studio/requirements-dev.txt
+
+      - name: Set up Node 20 (JS syntax check)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Python syntax & JS checks
+        run: |
+          python -m py_compile app.py auth.py mailer.py pg_store.py s3_store.py jobs.py processor.py auto_editor.py motion_graphics.py audio_director.py scene_schema.py cache_manager.py composition_renderer.py template_library.py renderers/*.py ai_providers/*.py
+          node --check static/app.js
+          node --check static/editor.js
+          node --check static/dashboard.js
+          node --check static/login.js
+
+      - name: Validate 60 motion templates & run pytest
+        run: |
+          python -c "from template_library import MOTION_TEMPLATES, instantiate_template; assert len(MOTION_TEMPLATES) >= 50; [instantiate_template(t['id']) for t in MOTION_TEMPLATES]; print(f'OK: {len(MOTION_TEMPLATES)} templates')"
+          pytest -v
+
+      - name: Validate Docker Compose syntax
+        run: docker compose config --quiet
+
+      - name: Smoke-build Docker image (no push)
+        run: docker build -t video-studio:ci-check .
+
+  deploy:
+    name: Deploy to AWS EC2
+    needs: test
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Verify required EC2 secrets
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          missing=""
+          [ -z "$EC2_HOST" ] && missing="$missing EC2_HOST"
+          [ -z "$EC2_USER" ] && missing="$missing EC2_USER"
+          [ -z "$EC2_SSH_KEY" ] && missing="$missing EC2_SSH_KEY"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required GitHub Actions secrets:$missing"
+            echo "Add them in GitHub -> Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Deploy over SSH
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_PORT: ${{ secrets.EC2_PORT || '22' }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          APP_DIR: ${{ secrets.EC2_APP_DIR || 'video-studio' }}
+          REPO_BRANCH: main
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$EC2_PORT" -H "$EC2_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          ssh -i ~/.ssh/deploy_key -p "$EC2_PORT" -o StrictHostKeyChecking=yes "${EC2_USER}@${EC2_HOST}" \
+            "APP_DIR='${APP_DIR}' REPO_BRANCH='${REPO_BRANCH}' bash -s" <<'REMOTE_EOF'
+          set -euo pipefail
+          cd "$APP_DIR"
+
+          if [ ! -f "video_studio/.env" ]; then
+            echo "ERROR: video_studio/.env not found on EC2. Create it from video_studio/.env.example first."
+            exit 1
+          fi
+
+          echo "=== Pulling latest code ($REPO_BRANCH) ==="
+          git fetch --prune origin "$REPO_BRANCH"
+          git checkout "$REPO_BRANCH"
+          git reset --hard "origin/$REPO_BRANCH"
+
+          cd video_studio
+          chmod +x deploy.sh setup_ec2.sh
+          ./deploy.sh
+          REMOTE_EOF
+          rm -f ~/.ssh/deploy_key

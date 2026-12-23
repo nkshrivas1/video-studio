@@ -21,7 +21,7 @@ if [ ! -f ".env" ]; then
     echo "Created .env from .env.example. Edit DOMAIN and ACCESS_TOKEN before going live!"
 fi
 
-mkdir -p data/uploads data/outputs data/style_refs styles
+mkdir -p data/uploads data/outputs data/cache data/style_refs styles
 
 echo "=== [3/3] Starting Video Studio + Caddy ==="
 sudo docker compose up -d --build
