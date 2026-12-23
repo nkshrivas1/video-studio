@@ -152,3 +152,54 @@ def test_cooperative_cancel_for_queued_and_processing(tmp_path: Path):
     assert jm.cancel_job(j2["id"]) is True
     assert ev.is_set() is True
     assert jm.get_job(j2["id"])["cancel_requested"] is True
+
+
+def test_queue_and_job_timeouts_prevent_runaway_jobs(tmp_path: Path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import jobs as jobs_module
+
+    jm = _make_manager(tmp_path, job_timeout_sec=10.0, queue_timeout_sec=60.0)
+    admin = jm.auth.get_first_admin()
+
+    # 1. Queue wait timeout expires stale queued jobs and deletes staged upload
+    stale_src = jm.uploads_dir / "stale.mp4"
+    stale_src.write_bytes(b"stale")
+    jq = jm.create_job("stale.mp4", stale_src, ProcessOptions(), user=admin)
+    old_iso = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(timespec="seconds")
+    with jm._lock:
+        jm._conn.execute("UPDATE jobs SET created_at = ? WHERE id = ?", (old_iso, jq["id"]))
+        jm._conn.commit()
+    assert jm.reap_stale_jobs() >= 1
+    expired = jm.get_job(jq["id"])
+    assert expired["status"] == "failed"
+    assert expired["error_code"] == "queue_timeout"
+    assert not stale_src.exists()
+
+    # 2. Active execution timeout fires cancel_event and marks job_timeout (no retry loop!)
+    jm.job_timeout_sec = 0.2
+    run_src = jm.uploads_dir / "hang.mp4"
+    run_src.write_bytes(b"hang")
+
+    def _hanging_job(**kwargs):
+        ev = kwargs["cancel_event"]
+        ev.wait(timeout=3.0)
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(jobs_module, "process_video_job", _hanging_job)
+    jh = jm.create_job("hang.mp4", run_src, ProcessOptions(), user=admin, max_retries=3)
+    jm.start()
+    try:
+        deadline = time.time() + 4.0
+        while time.time() < deadline:
+            cur = jm.get_job(jh["id"])
+            if cur["status"] in ("failed", "cancelled", "completed"):
+                break
+            time.sleep(0.05)
+    finally:
+        jm.stop()
+
+    after = jm.get_job(jh["id"])
+    assert after["status"] == "failed"
+    assert after["error_code"] == "job_timeout"
+    assert not run_src.exists()
+

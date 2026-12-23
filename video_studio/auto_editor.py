@@ -15,6 +15,7 @@ Turns raw talking-head footage into a crisp, edited video using local FFmpeg + P
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import tempfile
@@ -55,12 +56,17 @@ from motion_graphics import (
 ProgressCallback = Callable[[float, str], None]
 
 
+def _ffmpeg_cmd_timeout() -> int:
+    return max(30, int(os.environ.get("FFMPEG_CMD_TIMEOUT_SEC", "600")))
+
+
 def _detect_mean_volume_db(video_path: Path) -> float:
     res = subprocess.run(
         ["ffmpeg", "-hide_banner", "-i", str(video_path), "-af", "volumedetect", "-f", "null", "-"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        timeout=120,
         check=False,
     )
     m = re.search(r"mean_volume:\s*(-?[0-9.]+)\s*dB", res.stderr or "")
@@ -96,6 +102,7 @@ def detect_speech_segments(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        timeout=120,
         check=False,
     )
 
@@ -255,7 +262,7 @@ def _build_base_edited_cut(
         "-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p",
         str(dst),
     ]
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=_ffmpeg_cmd_timeout(), check=False)
     if res.returncode != 0:
         raise RuntimeError(f"Base jump-cut render failed: {res.stderr.strip()[-600:]}")
     return cut_times, round(running_dur, 3)
@@ -558,7 +565,7 @@ def _mix_audio_with_sfx(
         "-movflags", "+faststart",
         str(dst),
     ]
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=_ffmpeg_cmd_timeout(), check=False)
     if res.returncode != 0:
         raise RuntimeError(f"Audio/SFX mix failed: {res.stderr.strip()[-600:]}")
 

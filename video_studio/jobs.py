@@ -88,6 +88,8 @@ class JobManager:
         heartbeat_interval_sec: float = 5.0,
         lease_ttl_sec: float = 45.0,
         max_retries: int = 2,
+        job_timeout_sec: float | None = None,
+        queue_timeout_sec: float | None = None,
     ) -> None:
         self.data_dir = Path(data_dir)
         self.uploads_dir = self.data_dir / "uploads"
@@ -102,6 +104,8 @@ class JobManager:
         self.heartbeat_interval_sec = max(1.0, float(heartbeat_interval_sec))
         self.lease_ttl_sec = max(10.0, float(lease_ttl_sec))
         self.default_max_retries = max(0, min(5, int(max_retries)))
+        self.job_timeout_sec = max(5.0, float(job_timeout_sec if job_timeout_sec is not None else os.environ.get("JOB_TIMEOUT_SEC", "900")))
+        self.queue_timeout_sec = max(5.0, float(queue_timeout_sec if queue_timeout_sec is not None else os.environ.get("QUEUE_TIMEOUT_SEC", "1800")))
         self.instance_id = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
 
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
@@ -499,6 +503,8 @@ class JobManager:
             "user_active_jobs": int(user_active),
             "queue_full": int(queued) >= self.max_queue_size,
             "s3_enabled": self.s3.enabled,
+            "job_timeout_sec": int(self.job_timeout_sec),
+            "queue_timeout_sec": int(self.queue_timeout_sec),
             "pg_outbox_pending": int(outbox_pending),
             "instance_id": self.instance_id,
         }
@@ -1030,6 +1036,53 @@ class JobManager:
                     self._conn.commit()
             self._sync_job_to_pg(jid)
             recovered += 1
+
+        # Also expire jobs stuck waiting in the queue past queue_timeout_sec
+        with self._lock:
+            q_rows = self._conn.execute(
+                "SELECT id, created_at, source_path, s3_input_key FROM jobs WHERE status = 'queued'"
+            ).fetchall()
+        for qr in q_rows:
+            try:
+                created_dt = datetime.fromisoformat(str(qr["created_at"]))
+                age_sec = time.time() - created_dt.timestamp()
+            except Exception:
+                continue
+            if age_sec < self.queue_timeout_sec:
+                continue
+            qjid = qr["id"]
+            with self._lock:
+                self._conn.execute(
+                    """
+                    UPDATE jobs
+                    SET status = 'failed',
+                        stage = 'Queue timeout',
+                        error = ?,
+                        error_code = 'queue_timeout',
+                        worker_id = '',
+                        lease_expires_at = NULL,
+                        media_purged = 1,
+                        media_purged_at = ?,
+                        updated_at = ?
+                    WHERE id = ? AND status = 'queued'
+                    """,
+                    (
+                        f"Timed out waiting in queue after {int(self.queue_timeout_sec)}s.",
+                        now_iso,
+                        now_iso,
+                        qjid,
+                    ),
+                )
+                self._conn.commit()
+            self._ephemeral_ai_keys.pop(qjid, None)
+            src = Path(qr["source_path"])
+            if src.exists():
+                src.unlink(missing_ok=True)
+            if qr["s3_input_key"] and self.s3.enabled:
+                self.s3.delete_object(qr["s3_input_key"])
+            self._sync_job_to_pg(qjid)
+            recovered += 1
+
         return recovered
 
     def _row_to_dict(self, row: sqlite3.Row, queue_pos: dict[str, int] | None = None) -> dict:
@@ -1418,8 +1471,18 @@ class JobManager:
                 continue
 
             cancel_event = threading.Event()
+            timed_out = threading.Event()
             self._cancel_events[job_id] = cancel_event
             hb_stop = threading.Event()
+
+            def _on_job_timeout(_jid: str = job_id) -> None:
+                timed_out.set()
+                cancel_event.set()
+                print(f"[jobs] Job {_jid} exceeded JOB_TIMEOUT_SEC={int(self.job_timeout_sec)}s — terminating.", flush=True)
+
+            job_timer = threading.Timer(self.job_timeout_sec, _on_job_timeout)
+            job_timer.daemon = True
+            job_timer.start()
 
             def _hb_loop(_jid: str = job_id, _wid: str = worker_id) -> None:
                 while not hb_stop.wait(self.heartbeat_interval_sec):
@@ -1538,14 +1601,24 @@ class JobManager:
             except Exception as exc:
                 self._ephemeral_ai_keys.pop(job_id, None)
                 if cancel_event.is_set() or isinstance(exc, JobCancelledError):
-                    self._update_job(
-                        job_id,
-                        status="cancelled",
-                        stage="Cancelled",
-                        error="Job cancelled by user.",
-                        error_code="cancelled",
-                        clear_lease=True,
-                    )
+                    if timed_out.is_set():
+                        self._update_job(
+                            job_id,
+                            status="failed",
+                            stage="Timed out",
+                            error=f"Job exceeded the {int(self.job_timeout_sec)}s execution timeout and was stopped automatically.",
+                            error_code="job_timeout",
+                            clear_lease=True,
+                        )
+                    else:
+                        self._update_job(
+                            job_id,
+                            status="cancelled",
+                            stage="Cancelled",
+                            error="Job cancelled by user.",
+                            error_code="cancelled",
+                            clear_lease=True,
+                        )
                     if src.exists():
                         src.unlink(missing_ok=True)
                     if s3_input_key and self.s3.enabled:
@@ -1596,6 +1669,7 @@ class JobManager:
                         if src.exists():
                             src.unlink(missing_ok=True)
             finally:
+                job_timer.cancel()
                 hb_stop.set()
                 self._cancel_events.pop(job_id, None)
                 with self._state_lock:

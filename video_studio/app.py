@@ -51,6 +51,9 @@ FILE_RETENTION_MINUTES = int(os.environ.get("FILE_RETENTION_MINUTES", "15"))
 MAX_CONCURRENT_JOBS = int(os.environ.get("MAX_CONCURRENT_JOBS", "1"))
 MAX_QUEUE_SIZE = int(os.environ.get("MAX_QUEUE_SIZE", "20"))
 MAX_ACTIVE_PER_USER = int(os.environ.get("MAX_ACTIVE_PER_USER", "2"))
+JOB_TIMEOUT_SEC = int(os.environ.get("JOB_TIMEOUT_SEC", "900"))
+QUEUE_TIMEOUT_SEC = int(os.environ.get("QUEUE_TIMEOUT_SEC", "1800"))
+RENDER_TIMEOUT_SEC = int(os.environ.get("RENDER_TIMEOUT_SEC", "300"))
 ACCESS_TOKEN = os.environ.get("ACCESS_TOKEN", "").strip()
 ALLOW_SIGNUP = os.environ.get("ALLOW_SIGNUP", "true").strip().lower() in {"1", "true", "yes"}
 SESSION_COOKIE = "vs_session"
@@ -83,6 +86,8 @@ job_manager = JobManager(
     max_concurrent_jobs=MAX_CONCURRENT_JOBS,
     max_queue_size=MAX_QUEUE_SIZE,
     max_active_per_user=MAX_ACTIVE_PER_USER,
+    job_timeout_sec=JOB_TIMEOUT_SEC,
+    queue_timeout_sec=QUEUE_TIMEOUT_SEC,
 )
 
 
@@ -712,7 +717,13 @@ def api_presign_upload(
         raise HTTPException(status_code=413, detail=f"File exceeds {MAX_UPLOAD_MB} MB upload limit.")
 
     rel_key = f"uploads/{user['id']}/{uuid.uuid4().hex}_{safe_name}"
-    signed = job_manager.s3.presign_upload(rel_key, content_type=content_type or "video/mp4")
+    try:
+        signed = job_manager.s3.presign_upload(rel_key, content_type=content_type or "video/mp4")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"S3 presign failed ({type(exc).__name__}): {exc}. Check S3_BUCKET, S3_REGION, and AWS credentials/IAM role.",
+        ) from exc
     signed["filename"] = safe_name
     return signed
 
@@ -1126,6 +1137,8 @@ def api_delete_composition(comp_id: str, user: dict = Depends(require_user)) -> 
 
 
 def _render_comp_tier(comp_id: str, tier: str, user: dict) -> dict:
+    import threading
+
     row = job_manager.get_composition(comp_id)
     if not row:
         raise HTTPException(status_code=404, detail="Composition not found.")
@@ -1133,10 +1146,24 @@ def _render_comp_tier(comp_id: str, tier: str, user: dict) -> dict:
     comp = Composition.model_validate(row["document"])
     out_dir = job_manager.outputs_dir / f"comp_{comp_id}"
     out_path = out_dir / f"{comp_id}_{tier}.mp4"
+    cancel_ev = threading.Event()
+    timed_out = threading.Event()
+
+    def _on_timeout() -> None:
+        timed_out.set()
+        cancel_ev.set()
+
+    timer = threading.Timer(max(10, RENDER_TIMEOUT_SEC), _on_timeout)
+    timer.daemon = True
+    timer.start()
     try:
-        stats = render_composition(comp, job_manager.cache, out_path, quality_tier=tier)
+        stats = render_composition(comp, job_manager.cache, out_path, quality_tier=tier, cancel_event=cancel_ev)
     except Exception as exc:
+        if timed_out.is_set():
+            raise HTTPException(status_code=504, detail=f"Render timed out after {RENDER_TIMEOUT_SEC}s and was stopped.") from exc
         raise HTTPException(status_code=500, detail=f"Render failed: {exc}") from exc
+    finally:
+        timer.cancel()
     stats["url"] = f"/api/compositions/{comp_id}/render/{tier}?t={int(time.time())}"
     return stats
 
@@ -1220,3 +1247,12 @@ def index(request: Request):
 @app.exception_handler(404)
 async def custom_404(_request, exc):
     return JSONResponse(status_code=404, content={"detail": getattr(exc, "detail", "Not found")})
+
+
+@app.exception_handler(Exception)
+async def custom_500(request: Request, exc: Exception):
+    print(f"[app] Unhandled error on {request.method} {request.url.path}: {type(exc).__name__}: {exc}", flush=True)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"Server error ({type(exc).__name__}). Check server logs for details."},
+    )

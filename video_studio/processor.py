@@ -15,6 +15,7 @@ Supports:
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -114,6 +115,7 @@ def probe_video(video_path: Path) -> dict:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        timeout=30,
         check=False,
     )
     if res.returncode != 0:
@@ -171,6 +173,7 @@ def detect_speech_starts(video_path: Path, duration: float) -> list[float]:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        timeout=120,
         check=False,
     )
     starts: list[float] = []
@@ -323,7 +326,13 @@ def _run_ffmpeg_with_progress(
     assert proc.stderr is not None
 
     denom = max(clip_duration, 0.1)
+    cmd_timeout = max(30.0, float(os.environ.get("FFMPEG_CMD_TIMEOUT_SEC", "600")))
+    deadline = time.monotonic() + cmd_timeout
     for line in proc.stdout:
+        if time.monotonic() > deadline:
+            proc.kill()
+            proc.wait(timeout=3)
+            raise RuntimeError(f"FFmpeg timed out after {int(cmd_timeout)}s and was killed.")
         if cancel_event is not None and cancel_event.is_set():
             proc.kill()
             proc.wait(timeout=3)

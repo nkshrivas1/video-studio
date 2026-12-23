@@ -32,14 +32,31 @@ class S3Store:
         try:
             import boto3
             from botocore.config import Config
-            self._client = boto3.client(
-                "s3",
-                region_name=self.region,
-                config=Config(signature_version="s3v4"),
-            )
+            kwargs: dict[str, Any] = {
+                "region_name": self.region,
+                "config": Config(signature_version="s3v4"),
+            }
+            ak = os.environ.get("AWS_ACCESS_KEY_ID", "").strip()
+            sk = os.environ.get("AWS_SECRET_ACCESS_KEY", "").strip()
+            st = os.environ.get("AWS_SESSION_TOKEN", "").strip()
+            if ak and sk:
+                kwargs["aws_access_key_id"] = ak
+                kwargs["aws_secret_access_key"] = sk
+                if st:
+                    kwargs["aws_session_token"] = st
+                auth_mode = "access_key"
+            else:
+                # Clear empty strings so boto3 cleanly falls through to EC2 IAM Instance Role
+                for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+                    if not os.environ.get(k, "").strip():
+                        os.environ.pop(k, None)
+                auth_mode = "iam_role"
+
+            self._client = boto3.client("s3", **kwargs)
+            self._auth_mode = auth_mode
             self.enabled = True
             self.last_error = ""
-            print(f"[s3_store] Enabled S3 bucket '{self.bucket}' (region={self.region}).", flush=True)
+            print(f"[s3_store] Enabled S3 bucket '{self.bucket}' (region={self.region}, auth={auth_mode}).", flush=True)
         except Exception as exc:
             self.enabled = False
             self.last_error = f"{type(exc).__name__}: {exc}"
@@ -55,6 +72,7 @@ class S3Store:
             "enabled": self.enabled,
             "bucket": self.bucket or None,
             "region": self.region if self.bucket else None,
+            "auth_mode": getattr(self, "_auth_mode", None) if self.enabled else None,
             "error": self.last_error or None,
         }
 

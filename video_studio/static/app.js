@@ -651,7 +651,13 @@
       pfd.append("content_type", file.type || "video/mp4");
       pfd.append("size_bytes", String(file.size));
       const pRes = await fetch("/api/uploads/presign", { method: "POST", body: pfd });
-      const pData = await pRes.json();
+      const pText = await pRes.text();
+      let pData = {};
+      try {
+        pData = pText ? JSON.parse(pText) : {};
+      } catch {
+        pData = { detail: pText.slice(0, 200) || `Server error (HTTP ${pRes.status})` };
+      }
       if (!pRes.ok) {
         showError(pData.detail || "Could not start S3 upload.");
         els.submitBtn.disabled = false;
@@ -687,7 +693,13 @@
       if (activeAiProv !== "off" && liveAiKey) headers["X-AI-Api-Key"] = liveAiKey;
 
       const jRes = await fetch("/api/jobs/s3", { method: "POST", headers, body: formData });
-      const jData = await jRes.json();
+      const jText = await jRes.text();
+      let jData = {};
+      try {
+        jData = jText ? JSON.parse(jText) : {};
+      } catch {
+        jData = { detail: jText.slice(0, 200) || `Server error (HTTP ${jRes.status})` };
+      }
       if (!jRes.ok) {
         showError(jData.detail || "Could not queue S3 job.");
       } else {
