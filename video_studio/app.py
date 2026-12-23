@@ -33,6 +33,7 @@ from mailer import send_otp_email, smtp_config, test_smtp_connection
 from motion_graphics import extract_palette_from_image, list_broll_categories, list_themes, resolve_styles_dir
 from renderers import list_backends
 from scene_schema import Composition
+from template_library import instantiate_template, list_template_categories, list_templates
 from processor import (
     FORMAT_PRESETS,
     QUALITY_PRESETS,
@@ -189,6 +190,39 @@ def api_workers(_admin: dict = Depends(require_admin)) -> dict:
 @app.get("/api/renderers")
 def api_renderers(_user: dict = Depends(require_user)) -> dict:
     return {"backends": list_backends()}
+
+
+@app.get("/api/templates")
+def api_list_templates(
+    category: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    _user: dict = Depends(require_user),
+) -> dict:
+    items = list_templates(category=category, query=q)
+    return {
+        "total": len(items),
+        "categories": list_template_categories(),
+        "templates": items,
+    }
+
+
+@app.post("/api/templates/{template_id}/instantiate")
+async def api_instantiate_template(
+    template_id: str,
+    request: Request,
+    _user: dict = Depends(require_user),
+) -> dict:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    start_sec = float((body or {}).get("start_sec") or 0.0)
+    overrides = (body or {}).get("overrides") if isinstance((body or {}).get("overrides"), dict) else None
+    try:
+        scene = instantiate_template(template_id, start_sec=start_sec, overrides=overrides)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"scene": scene.model_dump()}
 
 
 @app.get("/api/config")

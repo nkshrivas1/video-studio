@@ -515,7 +515,7 @@ class PostgresStore:
 
     def fetch_all_table(self, table: str) -> list[dict]:
         """Safe allowlisted table dump used to hydrate SQLite cache from PostgreSQL when PG is source of truth."""
-        allowed = {"users", "jobs", "user_styles", "compositions"}
+        allowed = {"users", "sessions", "jobs", "user_styles", "compositions"}
         if table not in allowed or not self.enabled:
             return []
         try:

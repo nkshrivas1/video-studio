@@ -90,6 +90,7 @@ class AuthManager:
         session_days: int = 7,
         pg_store=None,
         secret_file: Path | None = None,
+        skip_seed: bool = False,
     ) -> None:
         self._conn = conn
         self._lock = lock
@@ -97,7 +98,8 @@ class AuthManager:
         self._secret_key = load_or_create_secret_key(secret_file)
         self.session_ttl_sec = max(1, session_days) * 86400
         self._init_tables()
-        self._seed_default_admin()
+        if not skip_seed:
+            self.ensure_default_admin()
 
     def _init_tables(self) -> None:
         with self._lock:
@@ -185,7 +187,7 @@ class AuthManager:
             self._conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)")
             self._conn.commit()
 
-    def _seed_default_admin(self) -> None:
+    def ensure_default_admin(self) -> None:
         with self._lock:
             count = self._conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if count > 0:
@@ -590,8 +592,14 @@ class AuthManager:
             return 0
         with self._lock:
             rows = self._conn.execute("SELECT * FROM users").fetchall()
+            sess_rows = self._conn.execute(
+                "SELECT token_hash, user_id, created_at, expires_at FROM sessions WHERE expires_at > ?",
+                (time.time(),),
+            ).fetchall()
         cnt = 0
         for r in rows:
             if self._pg.upsert_user(dict(r)):
                 cnt += 1
+        for sr in sess_rows:
+            self._pg.upsert_session(sr["token_hash"], sr["user_id"], sr["created_at"], sr["expires_at"])
         return cnt

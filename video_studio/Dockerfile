@@ -17,7 +17,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py auth.py mailer.py pg_store.py s3_store.py jobs.py processor.py auto_editor.py motion_graphics.py audio_director.py scene_schema.py cache_manager.py composition_renderer.py ./
+COPY app.py auth.py mailer.py pg_store.py s3_store.py jobs.py processor.py auto_editor.py motion_graphics.py audio_director.py scene_schema.py cache_manager.py composition_renderer.py template_library.py ./
 COPY renderers ./renderers
 COPY ai_providers ./ai_providers
 COPY static ./static

@@ -124,9 +124,11 @@ class JobManager:
             self._lock,
             pg_store=self.pg,
             secret_file=self.data_dir / ".secret_key",
+            skip_seed=self.pg.is_source_of_truth,
         )
         if self.pg.is_source_of_truth:
             self._hydrate_from_postgres()
+            self.auth.ensure_default_admin()
         self._backfill_job_analytics()
         self._sync_all_to_postgres()
 
@@ -293,6 +295,11 @@ class JobManager:
 
     def _hydrate_from_postgres(self) -> None:
         """When DB_BACKEND=postgres, pull authoritative metadata into local SQLite read-cache on boot."""
+        def _as_json(val) -> str:
+            if val is None:
+                return ""
+            return val if isinstance(val, str) else json.dumps(val)
+
         try:
             for u in self.pg.fetch_all_table("users"):
                 with self._lock:
@@ -308,6 +315,74 @@ class JobManager:
                             u["id"], u["email"], u.get("name", ""), u.get("password_hash", ""),
                             u.get("role", "user"), 1 if u.get("email_verified", True) else 0,
                             str(u["created_at"]), str(u["last_login_at"]) if u.get("last_login_at") else None,
+                        ),
+                    )
+                    self._conn.commit()
+            for s in self.pg.fetch_all_table("sessions"):
+                if float(s.get("expires_at") or 0.0) <= time.time():
+                    continue
+                with self._lock:
+                    self._conn.execute(
+                        """
+                        INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(token_hash) DO UPDATE SET expires_at=excluded.expires_at
+                        """,
+                        (s["token_hash"], s["user_id"], str(s["created_at"]), float(s["expires_at"])),
+                    )
+                    self._conn.commit()
+            for j in self.pg.fetch_all_table("jobs"):
+                with self._lock:
+                    self._conn.execute(
+                        """
+                        INSERT INTO jobs (
+                            id, original_name, source_path, output_dir, options_json, status, progress,
+                            stage, error, result_json, ai_credits_used, created_at, updated_at, expires_at,
+                            user_id, user_email, ai_provider, ai_model, ai_tokens_used, estimated_cost_usd,
+                            source_duration_sec, edited_duration_sec, elapsed_sec, output_size_mb,
+                            retakes_removed, silence_removed_sec, mode, output_format, media_purged,
+                            media_purged_at, s3_input_key, s3_output_keys_json, storage_backend,
+                            worker_id, heartbeat_at, lease_expires_at, attempt_count, max_retries,
+                            next_retry_at, cancel_requested, error_code, composition_id
+                        ) VALUES (
+                            ?, ?, '', '', ?, ?, ?,
+                            ?, ?, ?, ?, ?, ?, ?,
+                            ?, ?, ?, ?, ?, ?,
+                            ?, ?, ?, ?,
+                            ?, ?, ?, ?, ?,
+                            ?, ?, ?, ?,
+                            ?, ?, ?, ?, ?,
+                            ?, ?, ?, ?
+                        )
+                        ON CONFLICT(id) DO UPDATE SET
+                            status=excluded.status, stage=excluded.stage, error=excluded.error,
+                            result_json=excluded.result_json, media_purged=excluded.media_purged,
+                            s3_input_key=excluded.s3_input_key, s3_output_keys_json=excluded.s3_output_keys_json,
+                            worker_id=excluded.worker_id, heartbeat_at=excluded.heartbeat_at,
+                            lease_expires_at=excluded.lease_expires_at, attempt_count=excluded.attempt_count,
+                            composition_id=excluded.composition_id, updated_at=excluded.updated_at
+                        """,
+                        (
+                            j["id"], j["original_name"], _as_json(j.get("options_json")) or "{}",
+                            j["status"], 100.0 if j["status"] == "completed" else 0.0,
+                            j["status"].title(), j.get("error"), _as_json(j.get("result_json")) or None,
+                            int(j.get("ai_tokens_used") or 0), str(j["created_at"]), str(j["updated_at"]),
+                            time.time(), j.get("user_id") or "", j.get("user_email") or "",
+                            j.get("ai_provider") or "local", j.get("ai_model") or "",
+                            int(j.get("ai_tokens_used") or 0), float(j.get("estimated_cost_usd") or 0.0),
+                            float(j.get("source_duration_sec") or 0.0), float(j.get("edited_duration_sec") or 0.0),
+                            float(j.get("elapsed_sec") or 0.0), float(j.get("output_size_mb") or 0.0),
+                            int(j.get("retakes_removed") or 0), float(j.get("silence_removed_sec") or 0.0),
+                            j.get("mode") or "auto_edit", j.get("output_format") or "16:9",
+                            1 if j.get("media_purged") else 0,
+                            str(j["media_purged_at"]) if j.get("media_purged_at") else None,
+                            j.get("s3_input_key") or "", _as_json(j.get("s3_output_keys_json")),
+                            j.get("storage_backend") or "local", j.get("worker_id") or "",
+                            j.get("heartbeat_at"), j.get("lease_expires_at"),
+                            int(j.get("attempt_count") or 0),
+                            int(j.get("max_retries") if j.get("max_retries") is not None else 2),
+                            j.get("next_retry_at"), 1 if j.get("cancel_requested") else 0,
+                            j.get("error_code") or "", j.get("composition_id") or "",
                         ),
                     )
                     self._conn.commit()
@@ -333,8 +408,7 @@ class JobManager:
                     )
                     self._conn.commit()
             for c in self.pg.fetch_all_table("compositions"):
-                doc = c.get("document_json")
-                doc_str = doc if isinstance(doc, str) else json.dumps(doc or {})
+                doc_str = _as_json(c.get("document_json")) or "{}"
                 with self._lock:
                     self._conn.execute(
                         """
@@ -1213,8 +1287,11 @@ class JobManager:
 
         if src.exists():
             src.unlink(missing_ok=True)
-        if src.parent != self.uploads_dir and src.parent.exists():
-            shutil.rmtree(src.parent, ignore_errors=True)
+        try:
+            if src.resolve().parent != self.uploads_dir.resolve() and self.uploads_dir.resolve() in src.resolve().parents and src.parent.exists():
+                shutil.rmtree(src.parent, ignore_errors=True)
+        except Exception:
+            pass
         if out_dir.exists():
             shutil.rmtree(out_dir, ignore_errors=True)
         if self.s3.enabled:
@@ -1241,8 +1318,11 @@ class JobManager:
 
         if src.exists():
             src.unlink(missing_ok=True)
-        if src.parent != self.uploads_dir and src.parent.exists():
-            shutil.rmtree(src.parent, ignore_errors=True)
+        try:
+            if src.resolve().parent != self.uploads_dir.resolve() and self.uploads_dir.resolve() in src.resolve().parents and src.parent.exists():
+                shutil.rmtree(src.parent, ignore_errors=True)
+        except Exception:
+            pass
         if out_dir.exists():
             shutil.rmtree(out_dir, ignore_errors=True)
         if self.s3.enabled:

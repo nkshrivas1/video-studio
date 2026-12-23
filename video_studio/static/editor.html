@@ -47,8 +47,27 @@
         <input id="themeBgInput" type="color" value="#F3F4F7" title="Canvas background color" />
         <label class="inline-label" for="themeAccentInput">Accent</label>
         <input id="themeAccentInput" type="color" value="#FF5500" title="Theme accent color" />
+        <button id="toggleTemplatesBtn" type="button" class="ghost-btn">Templates (60)</button>
         <button id="deleteCompBtn" type="button" class="ghost-btn danger">Delete</button>
       </div>
+    </section>
+
+    <!-- Reusable 60-Template Library Drawer -->
+    <section id="templateDrawer" class="card template-drawer" hidden aria-label="Motion Template Library">
+      <div class="template-drawer-head">
+        <div>
+          <h2 style="margin:0;font-size:1rem;">Motion Template Library</h2>
+          <p class="subtitle">Click any template to insert it at the playhead (<span id="tplCountLabel">60</span> JSON templates · 0 AI calls).</p>
+        </div>
+        <div class="template-filters">
+          <select id="tplCategorySelect" aria-label="Filter templates by category">
+            <option value="all">All Categories</option>
+          </select>
+          <input id="tplSearchInput" type="search" placeholder="Search templates..." />
+          <button id="closeTemplatesBtn" type="button" class="ghost-btn">Close</button>
+        </div>
+      </div>
+      <div id="templateGrid" class="template-grid"></div>
     </section>
 
     <!-- Stage + Inspector -->
@@ -65,6 +84,26 @@
             <p>Load or create a composition to preview scenes with zero AI calls.</p>
           </div>
         </div>
+        <!-- Transport / Playhead Controls -->
+        <div class="transport-bar" aria-label="Playback and playhead controls">
+          <div class="transport-group">
+            <button id="stepBackBtn" type="button" class="ghost-btn" title="Previous frame (Left Arrow)">-1f</button>
+            <button id="playPauseBtn" type="button" class="ghost-btn" title="Play / Pause (Space)">Play</button>
+            <button id="stepFwdBtn" type="button" class="ghost-btn" title="Next frame (Right Arrow)">+1f</button>
+            <span id="timecodeDisplay" class="timecode-pill">00:00.00 · f0</span>
+          </div>
+          <div class="transport-group">
+            <label class="switch-label snap-toggle" title="Snap clips to 0.5s grid, playhead & edges">
+              <input id="snapToggle" type="checkbox" checked />
+              <span>Snap</span>
+            </label>
+            <button id="splitAtPlayheadBtn" type="button" class="ghost-btn" title="Split selected scene at playhead (S)">Split</button>
+            <label class="inline-label" for="zoomRange">Zoom</label>
+            <button id="zoomOutBtn" type="button" class="ghost-btn zoom-btn" title="Zoom out">-</button>
+            <input id="zoomRange" type="range" min="24" max="160" step="4" value="60" aria-label="Timeline zoom" />
+            <button id="zoomInBtn" type="button" class="ghost-btn zoom-btn" title="Zoom in">+</button>
+          </div>
+        </div>
         <div id="renderStatsBar" class="render-stats-bar" hidden></div>
       </section>
 
@@ -73,7 +112,7 @@
           <h2 id="inspectorTitle">Inspector</h2>
           <span id="inspectorSub" class="subtitle">Select a timeline item</span>
         </div>
-        <div id="inspectorEmpty" class="empty-state">Click any clip, graphic, or subtitle on the timeline below to edit text, timing, position, scale, color, and animation.</div>
+        <div id="inspectorEmpty" class="empty-state">Click any clip, graphic, or subtitle on the timeline below to edit text, timing, position, scale, color, and animation. Shortcuts: Space, ←/→, Cmd/Ctrl+Z, Cmd/Ctrl+D, S, Del.</div>
 
         <!-- Scene Inspector -->
         <form id="sceneInspector" class="inspector-form" hidden>
@@ -109,11 +148,11 @@
           <div class="inspector-grid-2">
             <div class="control">
               <label for="scStart">Start (s)</label>
-              <input id="scStart" type="number" step="0.1" min="0" />
+              <input id="scStart" type="number" step="0.033" min="0" />
             </div>
             <div class="control">
               <label for="scEnd">End (s)</label>
-              <input id="scEnd" type="number" step="0.1" min="0.5" />
+              <input id="scEnd" type="number" step="0.033" min="0.5" />
             </div>
             <div class="control">
               <label for="scX">Pos X (0–1)</label>
@@ -167,8 +206,8 @@
           <div class="inspector-actions">
             <button id="scMoveUpBtn" type="button" class="ghost-btn">Earlier</button>
             <button id="scMoveDownBtn" type="button" class="ghost-btn">Later</button>
-            <button id="scDupBtn" type="button" class="ghost-btn">Duplicate</button>
-            <button id="scDelBtn" type="button" class="ghost-btn danger">Delete</button>
+            <button id="scDupBtn" type="button" class="ghost-btn" title="Duplicate (Cmd/Ctrl+D)">Duplicate</button>
+            <button id="scDelBtn" type="button" class="ghost-btn danger" title="Delete (Del)">Delete</button>
           </div>
         </form>
 
@@ -181,11 +220,11 @@
           <div class="inspector-grid-2">
             <div class="control">
               <label for="subStart">Start (s)</label>
-              <input id="subStart" type="number" step="0.1" min="0" />
+              <input id="subStart" type="number" step="0.033" min="0" />
             </div>
             <div class="control">
               <label for="subEnd">End (s)</label>
-              <input id="subEnd" type="number" step="0.1" min="0.4" />
+              <input id="subEnd" type="number" step="0.033" min="0.4" />
             </div>
           </div>
           <div class="inspector-actions">
@@ -212,10 +251,15 @@
           <button id="addSceneBtn" type="button" class="ghost-btn">+ Add Scene</button>
           <button id="addSubBtn" type="button" class="ghost-btn">+ Add Subtitle</button>
         </div>
-        <span id="timelineHint" class="subtitle">Drag clips horizontally to adjust timing &middot; Drag onto another track to move layers</span>
+        <span id="timelineHint" class="subtitle">Click ruler to move playhead &middot; Drag clip edges to trim &middot; Drag clips across tracks</span>
       </div>
-      <div id="timelineRuler" class="timeline-ruler"></div>
-      <div id="timelineTracks" class="timeline-tracks"></div>
+      <div id="timelineScroll" class="timeline-scroll">
+        <div id="timelineSurface" class="timeline-surface">
+          <div id="timelinePlayhead" class="timeline-playhead" aria-hidden="true"></div>
+          <div id="timelineRuler" class="timeline-ruler"></div>
+          <div id="timelineTracks" class="timeline-tracks"></div>
+        </div>
+      </div>
     </section>
   </div>
   <script src="/static/editor.js"></script>
