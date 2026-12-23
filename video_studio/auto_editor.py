@@ -62,11 +62,11 @@ def _ffmpeg_cmd_timeout() -> int:
 
 def _detect_mean_volume_db(video_path: Path) -> float:
     res = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-i", str(video_path), "-af", "volumedetect", "-f", "null", "-"],
+        ["ffmpeg", "-hide_banner", "-i", str(video_path), "-vn", "-sn", "-dn", "-af", "volumedetect", "-f", "null", "-"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        timeout=120,
+        timeout=max(120, int(os.environ.get("AUDIO_SCAN_TIMEOUT_SEC", "300"))),
         check=False,
     )
     m = re.search(r"mean_volume:\s*(-?[0-9.]+)\s*dB", res.stderr or "")
@@ -95,6 +95,7 @@ def detect_speech_segments(
             "ffmpeg",
             "-hide_banner",
             "-i", str(video_path),
+            "-vn", "-sn", "-dn",
             "-af", f"silencedetect=noise={threshold_db}dB:d={min_silence:.2f}",
             "-f", "null",
             "-",
@@ -102,7 +103,7 @@ def detect_speech_segments(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        timeout=120,
+        timeout=max(120, int(os.environ.get("AUDIO_SCAN_TIMEOUT_SEC", "300"))),
         check=False,
     )
 
@@ -158,6 +159,130 @@ def detect_speech_segments(
     return merged
 
 
+def _build_base_edited_cut_chunked(
+    src: Path,
+    dst: Path,
+    segments: list[tuple[float, float]],
+    tw: int,
+    th: int,
+    fps: float,
+    has_audio: bool,
+    enable_zooms: bool,
+    preset: str,
+    crf: str,
+    framing: str = "crop",
+) -> tuple[list[float], float]:
+    """
+    Flat-RAM chunked segment cut renderer for long videos / many cuts / small EC2 instances.
+    Renders each speech segment individually with 35ms anti-pop audio fades, then concatenates
+    via zero-reencode FFmpeg concat (-c copy). Memory stays bounded regardless of cut count!
+    """
+    zoom_cycle = [1.0, 1.06, 1.0, 1.07]
+    cut_times: list[float] = []
+    running_dur = 0.0
+    prev_z = 1.0
+    seg_files: list[Path] = []
+
+    with tempfile.TemporaryDirectory(prefix="vs_segs_") as seg_dir_str:
+        seg_dir = Path(seg_dir_str)
+        for idx, (st, en) in enumerate(segments):
+            seg_dur = max(0.25, en - st)
+            if enable_zooms and seg_dur >= 1.9:
+                z = zoom_cycle[idx % len(zoom_cycle)]
+                prev_z = z
+            else:
+                z = prev_z
+
+            seg_out = seg_dir / f"seg_{idx:04d}.mp4"
+            if framing == "blur":
+                zw, zh = int(round(tw * z)), int(round(th * z))
+                fc = (
+                    f"[0:v]fps={fps:.2f},format=yuv420p,split=2[bv][fv];"
+                    f"[bv]scale={tw}:{th}:force_original_aspect_ratio=increase,"
+                    f"crop={tw}:{th},boxblur=22:2,eq=brightness=-0.06[bg];"
+                    f"[fv]scale={zw}:{zh}:force_original_aspect_ratio=decrease[fg];"
+                    f"[bg][fg]overlay=(W-w)/2:(H-h)/2,crop={tw}:{th}:(iw-{tw})/2:(ih-{th})/2,setsar=1,settb=AVTB[vout]"
+                )
+                v_args = ["-filter_complex", fc, "-map", "[vout]"]
+                if has_audio:
+                    fade_d = round(min(0.035, seg_dur * 0.2), 3)
+                    fade_out_st = max(0.0, round(seg_dur - fade_d, 3))
+                    v_args += [
+                        "-map", "0:a:0?",
+                        "-af", f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,afade=t=in:st=0:d={fade_d:.3f},afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f}",
+                    ]
+            elif framing == "pad":
+                vf = (
+                    f"fps={fps:.2f},format=yuv420p,scale={tw}:{th}:force_original_aspect_ratio=decrease,"
+                    f"pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:color=0x11151C,setsar=1,settb=AVTB"
+                )
+                v_args = ["-vf", vf]
+                if has_audio:
+                    fade_d = round(min(0.035, seg_dur * 0.2), 3)
+                    fade_out_st = max(0.0, round(seg_dur - fade_d, 3))
+                    v_args += ["-af", f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,afade=t=in:st=0:d={fade_d:.3f},afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f}"]
+            else:
+                sw = max(tw, int(round(tw * z / 2) * 2))
+                sh = max(th, int(round(th * z / 2) * 2))
+                y_off = int((sh - th) * 0.30)
+                vf = (
+                    f"fps={fps:.2f},format=yuv420p,scale={sw}:{sh}:force_original_aspect_ratio=increase,"
+                    f"crop={tw}:{th}:(iw-{tw})/2:{y_off},setsar=1,settb=AVTB"
+                )
+                v_args = ["-vf", vf]
+                if has_audio:
+                    fade_d = round(min(0.035, seg_dur * 0.2), 3)
+                    fade_out_st = max(0.0, round(seg_dur - fade_d, 3))
+                    v_args += ["-af", f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,afade=t=in:st=0:d={fade_d:.3f},afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f}"]
+
+            cmd = [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-ss", f"{st:.3f}", "-i", str(src), "-t", f"{seg_dur:.3f}",
+                "-threads", "2",
+            ] + v_args
+            if has_audio:
+                cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+            else:
+                cmd += ["-an"]
+            cmd += [
+                "-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p",
+                "-video_track_timescale", "15360",
+                str(seg_out),
+            ]
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=_ffmpeg_cmd_timeout(), check=False)
+            if res.returncode != 0:
+                reason = res.stderr.strip()[-500:]
+                if res.returncode == -9:
+                    reason = "killed by OS (out of memory / SIGKILL)"
+                raise RuntimeError(f"Chunked cut segment {idx+1}/{len(segments)} failed (rc={res.returncode}): {reason}")
+
+            seg_files.append(seg_out)
+            if idx > 0:
+                cut_times.append(round(running_dur, 3))
+            running_dur += seg_dur
+
+        list_path = seg_dir / "concat.txt"
+        lines = []
+        for sf in seg_files:
+            escaped = str(sf.resolve()).replace("'", "'\\''")
+            lines.append(f"file '{escaped}'\n")
+        list_path.write_text("".join(lines), encoding="utf-8")
+
+        concat_cmd = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "concat", "-safe", "0", "-i", str(list_path),
+            "-c", "copy", "-movflags", "+faststart", str(dst),
+        ]
+        c_res = subprocess.run(concat_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=_ffmpeg_cmd_timeout(), check=False)
+        if c_res.returncode != 0:
+            reason = c_res.stderr.strip()[-500:]
+            if c_res.returncode == -9:
+                reason = "killed by OS (out of memory / SIGKILL)"
+            raise RuntimeError(f"Chunked cut concat failed (rc={c_res.returncode}): {reason}")
+
+    return cut_times, round(running_dur, 3)
+
+
 def _build_base_edited_cut(
     src: Path,
     dst: Path,
@@ -170,11 +295,19 @@ def _build_base_edited_cut(
     preset: str,
     crf: str,
     framing: str = "crop",
-) -> list[float]:
+) -> tuple[list[float], float]:
     """
-    Build the tightened, jump-cut-zoomed base video with 30ms anti-pop audio fades.
-    Returns exact cut boundary timestamps in the *output* timeline (for SFX placement).
+    Build the tightened, jump-cut-zoomed base video with smooth transitions.
+    - Uses overlapping xfade + equal-power acrossfade for short clips (<= 8 segments).
+    - Automatically switches to flat-RAM chunked segment rendering for > 8 segments
+      (or if xfade hits SIGKILL/OOM) so small EC2 servers never run out of RAM!
     """
+    max_xfade_segs = max(2, int(os.environ.get("MAX_XFADE_SEGMENTS", "8")))
+    if len(segments) > max_xfade_segs:
+        return _build_base_edited_cut_chunked(
+            src, dst, segments, tw, th, fps, has_audio, enable_zooms, preset, crf, framing=framing
+        )
+
     zoom_cycle = [1.0, 1.06, 1.0, 1.07]
     fc_parts: list[str] = []
     cut_times: list[float] = []
@@ -259,12 +392,24 @@ def _build_base_edited_cut(
     if has_audio:
         cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
     cmd += [
+        "-threads", "2",
         "-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p",
         str(dst),
     ]
     res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=_ffmpeg_cmd_timeout(), check=False)
     if res.returncode != 0:
-        raise RuntimeError(f"Base jump-cut render failed: {res.stderr.strip()[-600:]}")
+        if res.returncode == -9 or len(segments) > 1:
+            print(
+                f"[auto_editor] xfade cut failed (rc={res.returncode}), falling back to low-memory chunked cut.",
+                flush=True,
+            )
+            return _build_base_edited_cut_chunked(
+                src, dst, segments, tw, th, fps, has_audio, enable_zooms, preset, crf, framing=framing
+            )
+        reason = res.stderr.strip()[-600:]
+        if res.returncode == -9:
+            reason = "killed by OS (out of memory / SIGKILL)"
+        raise RuntimeError(f"Base jump-cut render failed (rc={res.returncode}): {reason}")
     return cut_times, round(running_dur, 3)
 
 

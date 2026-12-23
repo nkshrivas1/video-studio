@@ -166,6 +166,7 @@ def detect_speech_starts(video_path: Path, duration: float) -> list[float]:
             "ffmpeg",
             "-hide_banner",
             "-i", str(video_path),
+            "-vn", "-sn", "-dn",
             "-af", "silencedetect=noise=-30dB:d=0.6",
             "-f", "null",
             "-",
