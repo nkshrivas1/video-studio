@@ -487,6 +487,7 @@ def process_video_job(
             edit_prompt=options.edit_prompt,
             on_progress=on_progress,
             cancel_event=cancel_event,
+            checkpoint_dir=output_dir / "_checkpoint",
         )
         out_meta = probe_video(out_path)
         size_bytes = out_path.stat().st_size

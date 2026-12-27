@@ -15,8 +15,10 @@ Turns raw talking-head footage into a crisp, edited video using local FFmpeg + P
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -775,12 +777,37 @@ def render_auto_edit(
     edit_prompt: str = "",
     on_progress: ProgressCallback | None = None,
     cancel_event: threading.Event | None = None,
+    checkpoint_dir: Path | None = None,
 ) -> dict:
     def report(pct: float, stage: str) -> None:
         if on_progress:
             on_progress(round(max(0.0, min(100.0, pct)), 1), stage)
 
+    def _load_ckpt(name: str) -> dict | None:
+        if not checkpoint_dir:
+            return None
+        p = checkpoint_dir / name
+        if not p.is_file():
+            return None
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def _save_ckpt(name: str, payload: dict) -> None:
+        if not checkpoint_dir:
+            return
+        try:
+            checkpoint_dir.mkdir(parents=True, exist_ok=True)
+            tmp_p = checkpoint_dir / f".{name}.tmp"
+            tmp_p.write_text(json.dumps(payload), encoding="utf-8")
+            tmp_p.replace(checkpoint_dir / name)
+        except Exception as exc:
+            print(f"[auto_editor] Checkpoint save warning ({name}): {exc}", flush=True)
+
     t0 = time.time()
+    resumed_stages: list[str] = []
     if custom_theme:
         register_custom_theme(theme_id, custom_theme)
     styles_dir = resolve_styles_dir()
@@ -795,15 +822,24 @@ def render_auto_edit(
     if any(k in combined_p for k in ("no b-roll", "no broll", "graphics only", "without b-roll")):
         include_broll = False
 
-    # 1. Transcribe ORIGINAL audio locally FIRST (0 AI credits) so we can cut repeated retakes accurately
+    # 1. Transcribe ORIGINAL audio locally FIRST (0 AI credits) + optional AI retake check
+    #    Checkpointed so Resume NEVER re-runs Whisper or re-spends AI retake credits!
     orig_transcript: dict = {"language": "", "segments": [], "full_text": ""}
     retake_cuts: list[dict] = []
     last_word_end: float | None = None
-
     total_ai_tokens = 0
     ai_meta = {"used": False, "provider": "local", "model": "", "tokens": 0}
 
-    if has_audio:
+    ckpt1 = _load_ckpt("stage1_transcript.json")
+    if ckpt1 is not None:
+        orig_transcript = ckpt1.get("orig_transcript") or orig_transcript
+        retake_cuts = list(ckpt1.get("retake_cuts") or [])
+        last_word_end = ckpt1.get("last_word_end")
+        total_ai_tokens = int(ckpt1.get("total_ai_tokens") or 0)
+        ai_meta = ckpt1.get("ai_meta") or ai_meta
+        resumed_stages.append("transcript")
+        report(15, f"Resumed transcript & retakes from checkpoint ({len(retake_cuts)} cut, 0 extra AI credits)")
+    elif has_audio:
         try:
             orig_transcript = transcribe_audio_local(
                 src,
@@ -827,68 +863,108 @@ def render_auto_edit(
                     elif r_err:
                         ai_meta["error"] = r_err
                         report(14, f"AI retake check fallback: {r_err[:90]}")
+            _save_ckpt("stage1_transcript.json", {
+                "orig_transcript": orig_transcript,
+                "retake_cuts": retake_cuts,
+                "last_word_end": last_word_end,
+                "total_ai_tokens": total_ai_tokens,
+                "ai_meta": ai_meta,
+            })
         except Exception as exc:
             print(f"[auto_editor] Local transcription unavailable: {exc}")
 
-    # 2. Silence detection + safe end hold + subtract repeated retakes
-    if trim_silences and has_audio:
-        report(16, "Detecting silences & removing retakes")
-        segments = detect_speech_segments(src, orig_dur, has_audio, last_word_end=last_word_end)
-    else:
-        segments = [(0.0, orig_dur)]
+    # 2. Silence detection + safe end hold + subtract repeated retakes (also restored from Stage 2 checkpoint!)
+    ckpt2 = _load_ckpt("stage2_cuts.json")
+    ckpt2_base = (checkpoint_dir / "stage2_base.mp4") if checkpoint_dir else None
+    has_base_ckpt = bool(ckpt2 and ckpt2_base and ckpt2_base.is_file() and ckpt2_base.stat().st_size > 1000)
 
-    if retake_cuts:
-        segments = subtract_cuts_from_segments(segments, retake_cuts)
+    if has_base_ckpt:
+        segments = [tuple(x) for x in (ckpt2.get("segments") or [])]
+        cut_times = list(ckpt2.get("cut_times") or [])
+        edited_dur = float(ckpt2.get("edited_dur") or orig_dur)
+        resumed_stages.append("base_cut")
+    else:
+        if trim_silences and has_audio:
+            report(16, "Detecting silences & removing retakes")
+            segments = detect_speech_segments(src, orig_dur, has_audio, last_word_end=last_word_end)
+        else:
+            segments = [(0.0, orig_dur)]
+        if retake_cuts:
+            segments = subtract_cuts_from_segments(segments, retake_cuts)
 
     with tempfile.TemporaryDirectory(prefix="vs_edit_") as tmp_str:
         tmp = Path(tmp_str)
-        base_mp4 = tmp / "base.mp4"
+        base_mp4 = ckpt2_base if ckpt2_base is not None else (tmp / "base.mp4")
         video_only_mp4 = tmp / "edited_v.mp4"
 
-        # 3. Render tightened base cut with alternating jump-cut zooms + 30ms fades
-        report(24, f"Tightening video ({len(segments)} cuts, {len(retake_cuts)} retakes removed)")
-        cut_times, edited_dur = _build_base_edited_cut(
-            src=src,
-            dst=base_mp4,
-            segments=segments,
-            tw=tw,
-            th=th,
-            fps=fps,
-            has_audio=has_audio,
-            enable_zooms=enable_zooms,
-            preset=preset,
-            crf=crf,
-            framing=framing,
-        )
+        # 3. Render tightened base cut (or reuse saved checkpoint directly!)
+        if has_base_ckpt:
+            report(34, f"Resumed tightened base cut from checkpoint ({len(segments)} cuts)")
+        else:
+            report(24, f"Tightening video ({len(segments)} cuts, {len(retake_cuts)} retakes removed)")
+            cut_times, edited_dur = _build_base_edited_cut(
+                src=src,
+                dst=base_mp4,
+                segments=segments,
+                tw=tw,
+                th=th,
+                fps=fps,
+                has_audio=has_audio,
+                enable_zooms=enable_zooms,
+                preset=preset,
+                crf=crf,
+                framing=framing,
+            )
+            _save_ckpt("stage2_cuts.json", {
+                "segments": segments,
+                "cut_times": cut_times,
+                "edited_dur": edited_dur,
+            })
 
-        # 4. Remap original Whisper word timestamps precisely onto the edited timeline
-        transcript = remap_transcript_to_segments(orig_transcript, segments) if orig_transcript.get("segments") else orig_transcript
+        # 4. Remap transcript + AI Director beat plan (checkpointed so Resume spends 0 extra AI credits!)
         beat_table: list[dict] = []
         events: list[dict] = []
-
-        if transcript.get("segments"):
-            if ai_provider != "off":
-                report(38, f"Directing graphics with {ai_provider.upper()} (transcript only)")
-            events, beat_table, plan_ai = build_audio_synced_plan(
-                transcript,
-                edited_dur,
-                styles_dir=styles_dir,
-                user_headline=headline,
-                user_keywords=keywords,
-                broll_category=broll_category,
-                include_broll=include_broll,
-                ai_provider=ai_provider,
-                ai_api_key=ai_api_key,
-                edit_prompt=edit_prompt,
-                style_prompt=style_prompt,
-            )
-            total_ai_tokens += int(plan_ai.get("tokens") or 0)
-            if plan_ai.get("used"):
-                ai_meta = {**plan_ai, "tokens": total_ai_tokens}
-                report(40, f"AI director planned {len(events)} beats ({plan_ai.get('model')}, {plan_ai.get('tokens', 0)} tok)")
-            elif plan_ai.get("error") and not ai_meta.get("used"):
-                ai_meta["error"] = plan_ai["error"]
-                report(40, f"AI director fallback (using local rules): {plan_ai['error'][:90]}")
+        ckpt3 = _load_ckpt("stage3_plan.json")
+        if ckpt3 is not None:
+            transcript = ckpt3.get("transcript") or {}
+            events = list(ckpt3.get("events") or [])
+            beat_table = list(ckpt3.get("beat_table") or [])
+            total_ai_tokens = int(ckpt3.get("total_ai_tokens") or total_ai_tokens)
+            ai_meta = ckpt3.get("ai_meta") or ai_meta
+            resumed_stages.append("ai_plan")
+            report(41, f"Resumed AI graphic plan from checkpoint ({len(events)} beats, 0 extra AI credits)")
+        else:
+            transcript = remap_transcript_to_segments(orig_transcript, segments) if orig_transcript.get("segments") else orig_transcript
+            if transcript.get("segments"):
+                if ai_provider != "off":
+                    report(38, f"Directing graphics with {ai_provider.upper()} (transcript only)")
+                events, beat_table, plan_ai = build_audio_synced_plan(
+                    transcript,
+                    edited_dur,
+                    styles_dir=styles_dir,
+                    user_headline=headline,
+                    user_keywords=keywords,
+                    broll_category=broll_category,
+                    include_broll=include_broll,
+                    ai_provider=ai_provider,
+                    ai_api_key=ai_api_key,
+                    edit_prompt=edit_prompt,
+                    style_prompt=style_prompt,
+                )
+                total_ai_tokens += int(plan_ai.get("tokens") or 0)
+                if plan_ai.get("used"):
+                    ai_meta = {**plan_ai, "tokens": total_ai_tokens}
+                    report(40, f"AI director planned {len(events)} beats ({plan_ai.get('model')}, {plan_ai.get('tokens', 0)} tok)")
+                elif plan_ai.get("error") and not ai_meta.get("used"):
+                    ai_meta["error"] = plan_ai["error"]
+                    report(40, f"AI director fallback (using local rules): {plan_ai['error'][:90]}")
+            _save_ckpt("stage3_plan.json", {
+                "transcript": transcript,
+                "events": events,
+                "beat_table": beat_table,
+                "total_ai_tokens": total_ai_tokens,
+                "ai_meta": ai_meta,
+            })
 
         # Export synchronized .srt subtitle file if requested
         srt_generated = False
@@ -1217,9 +1293,14 @@ def render_auto_edit(
     except Exception as exc:
         print(f"[auto_editor] Composition export skipped: {exc}", flush=True)
 
+    # Clean up checkpoint directory once final MP4 completed successfully
+    if checkpoint_dir and checkpoint_dir.exists():
+        shutil.rmtree(checkpoint_dir, ignore_errors=True)
+
     elapsed = round(time.time() - t0, 2)
     return {
         "segments_kept": len(segments),
+        "resumed_stages": resumed_stages,
         "orig_duration_sec": round(orig_dur, 2),
         "edited_duration_sec": round(edited_dur, 2),
         "silence_removed_sec": round(max(0.0, orig_dur - edited_dur), 2),

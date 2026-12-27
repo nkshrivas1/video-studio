@@ -514,8 +514,11 @@
         actions.appendChild(zipLink);
       }
       if (job.can_retry) {
-        const retryBtn = el("button", "ghost-btn", "Retry");
+        const retryBtn = el("button", "ghost-btn", job.has_checkpoint ? "Resume" : "Retry");
         retryBtn.type = "button";
+        if (job.has_checkpoint) {
+          retryBtn.title = "Resume from saved checkpoint (reuses transcript, base cut & AI plan with 0 extra AI credits)";
+        }
         retryBtn.addEventListener("click", () => retryJob(job.id));
         actions.appendChild(retryBtn);
       }

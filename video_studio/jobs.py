@@ -1144,6 +1144,7 @@ class JobManager:
                 elapsed_live = 0.0
         else:
             elapsed_live = 0.0
+        has_ckpt = bool(row["output_dir"]) and (Path(row["output_dir"]) / "_checkpoint").is_dir()
         return {
             "id": row["id"],
             "original_name": row["original_name"],
@@ -1157,6 +1158,7 @@ class JobManager:
             "error": row["error"],
             "error_code": row["error_code"] or "",
             "can_retry": can_manual_retry,
+            "has_checkpoint": has_ckpt,
             "started_at": started_ts,
             "elapsed_live_sec": elapsed_live,
             "logs": logs_list,
@@ -1275,13 +1277,15 @@ class JobManager:
         self.check_queue_capacity(user_id=user_id or row["user_id"] or "")
         now = utc_now_iso()
         new_exp = time.time() + self.file_retention_minutes * 60
+        has_ckpt = bool(row["output_dir"]) and (Path(row["output_dir"]) / "_checkpoint").is_dir()
+        retry_stage = "Queued (resume from checkpoint)" if has_ckpt else "Queued (manual retry)"
         with self._lock:
             self._conn.execute(
                 """
                 UPDATE jobs
                 SET status = 'queued',
                     progress = 0,
-                    stage = 'Queued (manual retry)',
+                    stage = ?,
                     error = NULL,
                     error_code = '',
                     cancel_requested = 0,
@@ -1294,7 +1298,7 @@ class JobManager:
                     updated_at = ?
                 WHERE id = ? AND status IN ('failed', 'cancelled')
                 """,
-                (new_exp, now, job_id),
+                (retry_stage, new_exp, now, job_id),
             )
             self._conn.commit()
         if ai_api_key:
