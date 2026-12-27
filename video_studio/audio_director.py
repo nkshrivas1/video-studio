@@ -642,6 +642,25 @@ def _pick_gemini_models(api_key: str) -> list[str]:
     return candidates[:8]
 
 
+def _parse_json_lenient(raw_text: str) -> dict:
+    """Parse LLM JSON even if wrapped in markdown fences or containing minor trailing commas."""
+    txt = (raw_text or "").strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\s*```$", "", txt).strip()
+    try:
+        return json.loads(txt)
+    except json.JSONDecodeError:
+        pass
+    s_idx = txt.find("{")
+    e_idx = txt.rfind("}")
+    if s_idx != -1 and e_idx > s_idx:
+        candidate = txt[s_idx : e_idx + 1]
+        candidate = re.sub(r",\s*([}\]])", r"\1", candidate)
+        return json.loads(candidate)
+    return json.loads(txt)
+
+
 def _call_llm_json(prompt: str, provider: str, api_key: str) -> tuple[dict | None, int, str, str]:
     """
     Make a single low-token transcript-only JSON call to Gemini Flash or GPT-4o-mini.
@@ -670,7 +689,7 @@ def _call_llm_json(prompt: str, provider: str, api_key: str) -> tuple[dict | Non
                 raw = data["candidates"][0]["content"]["parts"][0]["text"]
                 usage = data.get("usageMetadata") or {}
                 tokens = int(usage.get("totalTokenCount") or 0)
-                return (json.loads(raw), tokens, model, "")
+                return (_parse_json_lenient(raw), tokens, model, "")
             except urllib.error.HTTPError as exc:
                 detail = ""
                 try:
@@ -710,7 +729,7 @@ def _call_llm_json(prompt: str, provider: str, api_key: str) -> tuple[dict | Non
             raw = data["choices"][0]["message"]["content"]
             usage = data.get("usage") or {}
             tokens = int(usage.get("total_tokens") or 0)
-            return (json.loads(raw), tokens, model, "")
+            return (_parse_json_lenient(raw), tokens, model, "")
         except urllib.error.HTTPError as exc:
             detail = ""
             try:

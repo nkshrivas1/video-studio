@@ -336,11 +336,13 @@
       const r = s % 60;
       return m > 0 ? `${m}m ${String(r).padStart(2, "0")}s` : `${r}s`;
     }
-    if (job.result && job.result.elapsed_sec !== undefined) {
+    if (job.status !== "processing") {
+      if (job.result && job.result.elapsed_sec !== undefined) {
         parts.push(`${job.result.elapsed_sec}s`);
       } else if (job.elapsed_live_sec && job.elapsed_live_sec > 0) {
         parts.push(`Elapsed ${fmtDuration(job.elapsed_live_sec)}`);
       }
+    }
       info.appendChild(el("p", "job-meta", parts.join(" · ")));
 
       const badge = el("span", `job-badge ${job.status}`, job.status);

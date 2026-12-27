@@ -525,15 +525,14 @@ def _build_edit_plan(
     return events
 
 
-def _open_raw_reader(path: Path, w: int, h: int, fps: float, start_sec: float = 0.0) -> subprocess.Popen:
+def _open_raw_reader(path: Path, w: int, h: int, fps: float, start_sec: float = 0.0, already_sized: bool = False) -> subprocess.Popen:
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-threads", "2"]
     if start_sec > 0:
         cmd += ["-ss", f"{start_sec:.3f}"]
-    cmd += [
-        "-i", str(path),
-        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps={fps:.2f},setsar=1",
-        "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
-    ]
+    cmd += ["-i", str(path)]
+    if not already_sized:
+        cmd += ["-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps={fps:.2f},setsar=1"]
+    cmd += ["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
@@ -948,7 +947,8 @@ def render_auto_edit(
         broll_ev = any(e["kind"] == "pip_broll" for e in events)
         broll_clip = next((Path(e["broll_path"]) for e in events if e["kind"] == "pip_broll" and e.get("broll_path")), None)
 
-        cam_reader = _open_raw_reader(base_mp4, tw, th, fps)
+        # base_mp4 is already scaled/cropped to exact tw x th @ fps — skip redundant scale/crop/fps filters!
+        cam_reader = _open_raw_reader(base_mp4, tw, th, fps, already_sized=True)
         writer = _open_raw_writer(video_only_mp4, tw, th, fps, preset, crf)
 
         frame_bytes = tw * th * 3
