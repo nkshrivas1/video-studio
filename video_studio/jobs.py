@@ -216,6 +216,8 @@ class JobManager:
                 ("cancel_requested", "INTEGER NOT NULL DEFAULT 0"),
                 ("error_code", "TEXT DEFAULT ''"),
                 ("composition_id", "TEXT DEFAULT ''"),
+                ("started_at", "REAL"),
+                ("logs_json", "TEXT DEFAULT '[]'"),
             ]
             for col_name, col_def in migrations:
                 if col_name not in existing_cols:
@@ -965,6 +967,8 @@ class JobManager:
                     worker_id = ?,
                     heartbeat_at = ?,
                     lease_expires_at = ?,
+                    started_at = ?,
+                    logs_json = ?,
                     attempt_count = attempt_count + 1,
                     cancel_requested = 0,
                     progress = CASE WHEN progress < 1 THEN 1 ELSE progress END,
@@ -974,7 +978,16 @@ class JobManager:
                   AND status = 'queued'
                   AND (next_retry_at IS NULL OR next_retry_at <= ?)
                 """,
-                (worker_id, now_ts, lease_exp, now_iso, job_id, now_ts),
+                (
+                    worker_id,
+                    now_ts,
+                    lease_exp,
+                    now_ts,
+                    json.dumps([{"elapsed_sec": 0.0, "pct": 1, "stage": f"Started on worker {worker_id.split('-')[-1]}"}]),
+                    now_iso,
+                    job_id,
+                    now_ts,
+                ),
             )
             self._conn.commit()
             if cur.rowcount != 1:
@@ -1113,6 +1126,24 @@ class JobManager:
             and not bool(row["media_purged"])
             and (bool(s3_in) or src_exists)
         )
+        try:
+            logs_list = json.loads(row["logs_json"] or "[]") if "logs_json" in row.keys() else []
+        except Exception:
+            logs_list = []
+        started_ts = row["started_at"] if "started_at" in row.keys() else None
+        elapsed_saved = float(row["elapsed_sec"] or 0.0)
+        if row["status"] == "processing" and started_ts:
+            elapsed_live = round(max(0.0, time.time() - float(started_ts)), 1)
+        elif elapsed_saved > 0:
+            elapsed_live = round(elapsed_saved, 1)
+        elif started_ts:
+            try:
+                upd_dt = datetime.fromisoformat(str(row["updated_at"]))
+                elapsed_live = round(max(0.0, upd_dt.timestamp() - float(started_ts)), 1)
+            except Exception:
+                elapsed_live = 0.0
+        else:
+            elapsed_live = 0.0
         return {
             "id": row["id"],
             "original_name": row["original_name"],
@@ -1126,6 +1157,9 @@ class JobManager:
             "error": row["error"],
             "error_code": row["error_code"] or "",
             "can_retry": can_manual_retry,
+            "started_at": started_ts,
+            "elapsed_live_sec": elapsed_live,
+            "logs": logs_list,
             "worker_id": row["worker_id"] or "",
             "heartbeat_at": row["heartbeat_at"],
             "attempt_count": int(row["attempt_count"] or 0),
@@ -1254,6 +1288,8 @@ class JobManager:
                     worker_id = '',
                     lease_expires_at = NULL,
                     next_retry_at = NULL,
+                    started_at = NULL,
+                    logs_json = '[]',
                     expires_at = ?,
                     updated_at = ?
                 WHERE id = ? AND status IN ('failed', 'cancelled')
@@ -1507,9 +1543,30 @@ class JobManager:
                 if col in analytics:
                     fields.append(f"{col} = ?")
                     values.append(analytics[col])
-        values.append(job_id)
-
         with self._lock:
+            if stage is not None:
+                lrow = self._conn.execute(
+                    "SELECT started_at, logs_json, progress FROM jobs WHERE id = ?", (job_id,)
+                ).fetchone()
+                if lrow:
+                    try:
+                        entries = json.loads(lrow["logs_json"] or "[]")
+                    except Exception:
+                        entries = []
+                    st_ts = lrow["started_at"] or time.time()
+                    el_s = round(max(0.0, time.time() - float(st_ts)), 1)
+                    pct_val = round(float(progress if progress is not None else (lrow["progress"] or 0.0)), 1)
+                    # Collapse repeating frame-counter ticks (e.g. "Compositing motion graphics (...)") into 1 updating row
+                    prefix = stage.split("(", 1)[0].strip()
+                    if entries and str(entries[-1].get("stage", "")).split("(", 1)[0].strip() == prefix:
+                        entries[-1] = {"elapsed_sec": el_s, "pct": pct_val, "stage": stage}
+                    else:
+                        entries.append({"elapsed_sec": el_s, "pct": pct_val, "stage": stage})
+                        if len(entries) > 120:
+                            entries = entries[-120:]
+                    fields.append("logs_json = ?")
+                    values.append(json.dumps(entries))
+            values.append(job_id)
             self._conn.execute(f"UPDATE jobs SET {', '.join(fields)} WHERE id = ?", values)
             self._conn.commit()
         if status in ("completed", "failed", "cancelled"):

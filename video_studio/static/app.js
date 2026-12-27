@@ -329,8 +329,17 @@
       if (opts.output_format !== "source") parts.push(opts.framing || "crop");
       parts.push((opts.mode || "auto_shorts").replace("_", " "));
       if (opts.normalize_audio) parts.push("-14 LUFS");
-      if (job.result && job.result.elapsed_sec !== undefined) {
+    state.openLogs = state.openLogs || new Set();
+    function fmtDuration(sec) {
+      const s = Math.max(0, Math.round(Number(sec) || 0));
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return m > 0 ? `${m}m ${String(r).padStart(2, "0")}s` : `${r}s`;
+    }
+    if (job.result && job.result.elapsed_sec !== undefined) {
         parts.push(`${job.result.elapsed_sec}s`);
+      } else if (job.elapsed_live_sec && job.elapsed_live_sec > 0) {
+        parts.push(`Elapsed ${fmtDuration(job.elapsed_live_sec)}`);
       }
       info.appendChild(el("p", "job-meta", parts.join(" · ")));
 
@@ -344,15 +353,39 @@
         const stageText = (job.status === "queued" && job.queue_position)
           ? `Waiting in queue · Position #${job.queue_position}`
           : (job.stage || "Processing...");
+        const rightText = (job.status === "processing" && job.elapsed_live_sec > 0)
+          ? `${fmtDuration(job.elapsed_live_sec)} · ${Math.round(job.progress || 0)}%`
+          : `${Math.round(job.progress || 0)}%`;
         head.append(
           el("span", "", stageText),
-          el("span", "", `${Math.round(job.progress || 0)}%`)
+          el("span", "", rightText)
         );
         const bar = document.createElement("progress");
         bar.max = 100;
         bar.value = job.status === "queued" ? 4 : Math.max(2, Math.round(job.progress || 0));
         wrap.append(head, bar);
         item.appendChild(wrap);
+      }
+
+      if (job.logs && job.logs.length) {
+        const logDetails = document.createElement("details");
+        logDetails.className = "edit-logs-box";
+        if (state.openLogs.has(job.id)) logDetails.open = true;
+        logDetails.addEventListener("toggle", () => {
+          if (logDetails.open) state.openLogs.add(job.id);
+          else state.openLogs.delete(job.id);
+        });
+        logDetails.appendChild(el("summary", "edit-logs-summary", `Edit Logs (${job.logs.length} steps)`));
+        const list = el("ul", "edit-logs-list");
+        for (const entry of job.logs) {
+          const li = el("li", "edit-logs-item");
+          li.appendChild(el("span", "log-time", fmtDuration(entry.elapsed_sec || 0)));
+          li.appendChild(el("span", "log-pct", `${Math.round(entry.pct || 0)}%`));
+          li.appendChild(el("span", "log-stage", entry.stage || ""));
+          list.appendChild(li);
+        }
+        logDetails.appendChild(list);
+        item.appendChild(logDetails);
       }
 
       if (job.status === "failed" && job.error) {

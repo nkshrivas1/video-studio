@@ -599,33 +599,41 @@ def _sanitize_error(msg: str, api_key: str) -> str:
 
 
 def _pick_gemini_models(api_key: str) -> list[str]:
-    """Return ordered Gemini Flash candidates, checking env var and live models list as fallback."""
+    """Return ordered active Gemini Flash candidates (including flash-lite fallback on 503/429 spikes)."""
     env_model = os.environ.get("GEMINI_MODEL", "").strip()
+    retired = {"gemini-2.0-flash", "gemini-2.5-flash", "gemini-1.5-flash"}
     candidates: list[str] = []
     if env_model:
         candidates.append(env_model)
-    for m in ("gemini-3.8-flash", "gemini-2.5-flash", "gemini-flash-latest", "gemini-2.0-flash"):
+    for m in (
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-flash-lite-latest",
+        "gemini-flash-latest",
+    ):
         if m not in candidates:
             candidates.append(m)
 
-    # Also discover active Flash models directly from the key's catalog (handles future renames cleanly)
+    # Also discover active Flash / Flash-Lite models from the key's catalog (handles future renames cleanly)
     try:
         req = urllib.request.Request(
             "https://generativelanguage.googleapis.com/v1beta/models",
             headers={"x-goog-api-key": api_key},
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=8) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         discovered = []
         for item in data.get("models") or []:
             methods = item.get("supportedGenerationMethods") or []
             name = (item.get("name") or "").replace("models/", "")
-            if "generateContent" in methods and "flash" in name.lower() and "tts" not in name.lower() and "image" not in name.lower():
+            if (
+                "generateContent" in methods
+                and "flash" in name.lower()
+                and "tts" not in name.lower()
+                and "image" not in name.lower()
+                and name not in retired
+            ):
                 discovered.append(name)
-        for dm in reversed(discovered):
-            if dm not in candidates:
-                candidates.insert(1 if env_model else 0, dm)
-                break
         for dm in discovered:
             if dm not in candidates:
                 candidates.append(dm)
@@ -657,7 +665,7 @@ def _call_llm_json(prompt: str, provider: str, api_key: str) -> tuple[dict | Non
                 headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
             )
             try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
+                with urllib.request.urlopen(req, timeout=20) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 raw = data["candidates"][0]["content"]["parts"][0]["text"]
                 usage = data.get("usageMetadata") or {}
@@ -679,7 +687,7 @@ def _call_llm_json(prompt: str, provider: str, api_key: str) -> tuple[dict | Non
             except Exception as exc:
                 last_err = _sanitize_error(f"{type(exc).__name__}: {exc}", api_key)
                 print(f"[audio_director] AI director (gemini/{model}) failed: {last_err}")
-                return (None, 0, "", last_err)
+                continue
         return (None, 0, "", last_err or "No working Gemini Flash model found")
 
     if provider == "openai":

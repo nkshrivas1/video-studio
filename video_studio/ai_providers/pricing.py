@@ -10,6 +10,9 @@ from __future__ import annotations
 # (input_usd_per_1m, output_usd_per_1m)
 MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     # Google Gemini Flash family
+    "gemini-3.5-flash-lite": (0.10, 0.40),
+    "gemini-flash-lite-latest": (0.10, 0.40),
+    "gemini-3.8-flash": (0.30, 2.50),
     "gemini-2.5-flash-lite": (0.10, 0.40),
     "gemini-2.0-flash-lite": (0.075, 0.30),
     "gemini-2.5-flash": (0.30, 2.50),

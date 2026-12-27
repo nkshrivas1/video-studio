@@ -526,7 +526,7 @@ def _build_edit_plan(
 
 
 def _open_raw_reader(path: Path, w: int, h: int, fps: float, start_sec: float = 0.0) -> subprocess.Popen:
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error"]
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-threads", "2"]
     if start_sec > 0:
         cmd += ["-ss", f"{start_sec:.3f}"]
     cmd += [
@@ -542,10 +542,41 @@ def _open_raw_writer(path: Path, w: int, h: int, fps: float, preset: str, crf: s
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", f"{fps:.2f}",
         "-i", "pipe:0",
+        "-threads", "2",
         "-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p",
         str(path),
     ]
     return subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def _crop_rgba_overlay(ov_pil: Image.Image) -> tuple[np.ndarray, int, int] | None:
+    """Extract only the non-transparent bounding box of an RGBA overlay (saves ~90% blend work & RAM)."""
+    bbox = ov_pil.getbbox()
+    if not bbox:
+        return None
+    x1, y1, x2, y2 = bbox
+    crop = np.asarray(ov_pil.crop(bbox), dtype=np.uint8)
+    return crop, x1, y1
+
+
+def _blend_rgba_bbox(dst_rgb: np.ndarray, patch: tuple[np.ndarray, int, int] | None) -> np.ndarray:
+    """Alpha-composite a compact RGBA patch directly onto dst_rgb without full-frame PIL copies."""
+    if patch is None:
+        return dst_rgb
+    rgba, x1, y1 = patch
+    ph, pw = rgba.shape[:2]
+    dh, dw = dst_rgb.shape[:2]
+    y2 = min(dh, y1 + ph)
+    x2 = min(dw, x1 + pw)
+    if x2 <= x1 or y2 <= y1:
+        return dst_rgb
+    out = dst_rgb.copy() if not dst_rgb.flags.writeable else dst_rgb
+    sub = rgba[: y2 - y1, : x2 - x1]
+    alpha = sub[:, :, 3:4].astype(np.float32) * (1.0 / 255.0)
+    fg = sub[:, :, :3].astype(np.float32)
+    bg = out[y1:y2, x1:x2].astype(np.float32)
+    out[y1:y2, x1:x2] = (fg * alpha + bg * (1.0 - alpha)).astype(np.uint8)
+    return out
 
 
 def _composite_pip_frame(
@@ -793,8 +824,10 @@ def render_auto_edit(
                         retake_cuts.sort(key=lambda c: c["start"])
                     if r_model:
                         ai_meta = {"used": True, "provider": "gemini" if "gemini" in r_model else "openai", "model": r_model, "tokens": total_ai_tokens}
+                        report(14, f"AI retakes checked ({r_model}, {r_tokens} tok, {len(ai_cuts)} cut)")
                     elif r_err:
                         ai_meta["error"] = r_err
+                        report(14, f"AI retake check fallback: {r_err[:90]}")
         except Exception as exc:
             print(f"[auto_editor] Local transcription unavailable: {exc}")
 
@@ -853,8 +886,10 @@ def render_auto_edit(
             total_ai_tokens += int(plan_ai.get("tokens") or 0)
             if plan_ai.get("used"):
                 ai_meta = {**plan_ai, "tokens": total_ai_tokens}
+                report(40, f"AI director planned {len(events)} beats ({plan_ai.get('model')}, {plan_ai.get('tokens', 0)} tok)")
             elif plan_ai.get("error") and not ai_meta.get("used"):
                 ai_meta["error"] = plan_ai["error"]
+                report(40, f"AI director fallback (using local rules): {plan_ai['error'][:90]}")
 
         # Export synchronized .srt subtitle file if requested
         srt_generated = False
@@ -921,6 +956,16 @@ def render_auto_edit(
         morph_sec = 0.40
         frame_idx = 0
 
+        # Ensure sorted by start time so ev_ptr early-break is always exact
+        events.sort(key=lambda e: e["start"])
+        # Per-event static hold-frame caches (cuts ~75% of Pillow/Gaussian-blur work on held cards!)
+        held_bg_cache: dict[int, np.ndarray] = {}
+        held_lt_cache: dict[int, tuple[np.ndarray, int, int] | None] = {}
+        last_sub_key: tuple[int, int, bool] | None = None
+        last_sub_patch: tuple[np.ndarray, int, int] | None = None
+        ev_ptr = 0
+        n_events = len(events)
+
         try:
             while True:
                 if cancel_event is not None and cancel_event.is_set():
@@ -928,41 +973,90 @@ def render_auto_edit(
                 raw = cam_reader.stdout.read(frame_bytes) if cam_reader.stdout else b""
                 if len(raw) < frame_bytes:
                     break
-                cam_rgb = np.frombuffer(raw, dtype=np.uint8).reshape((th, tw, 3))
                 t_sec = frame_idx / fps
-                out_rgb = cam_rgb
 
-                # Check active events at t_sec
+                # Advance past finished events & free their cached frames immediately (flat RAM on long videos!)
+                while ev_ptr < n_events and events[ev_ptr]["end"] < t_sec:
+                    held_bg_cache.pop(ev_ptr, None)
+                    held_lt_cache.pop(ev_ptr, None)
+                    ev_ptr += 1
+
+                # Quick check: any active event or subtitle on this frame?
+                sub_active_chunk = None
+                if subtitle_chunks:
+                    while sub_idx < len(subtitle_chunks) and subtitle_chunks[sub_idx]["end"] + 0.12 < t_sec:
+                        sub_idx += 1
+                    if sub_idx < len(subtitle_chunks):
+                        ch = subtitle_chunks[sub_idx]
+                        if ch["start"] - 0.05 <= t_sec <= ch["end"] + 0.12:
+                            sub_active_chunk = ch
+
+                active_ev_indices = []
+                for ev_i in range(ev_ptr, n_events):
+                    ev = events[ev_i]
+                    if ev["start"] > t_sec:
+                        break
+                    if ev["start"] <= t_sec <= ev["end"]:
+                        active_ev_indices.append(ev_i)
+
+                # ZERO-COPY FAST PATH: plain facecam frame with zero active graphics/subtitles!
+                if not active_ev_indices and sub_active_chunk is None:
+                    if writer.stdin:
+                        writer.stdin.write(raw)
+                    frame_idx += 1
+                    if frame_idx % 30 == 0:
+                        pct = 42.0 + min(42.0, (frame_idx / total_est_frames) * 42.0)
+                        report(pct, f"Compositing motion graphics ({frame_idx}/{total_est_frames}f)")
+                    continue
+
+                cam_rgb = np.frombuffer(raw, dtype=np.uint8).reshape((th, tw, 3))
+                out_rgb = cam_rgb
                 on_light_bg = False
-                for ev_i, ev in enumerate(events):
+
+                for ev_i in active_ev_indices:
+                    ev = events[ev_i]
                     st, en = ev["start"], ev["end"]
-                    if not (st <= t_sec <= en):
-                        continue
                     dur_ev = max(0.1, en - st)
                     t_norm = (t_sec - st) / dur_ev
 
                     if ev["kind"] == "lower_third":
-                        badge = render_lower_third_overlay(
-                            tw, th, theme_id, ev["text"], t_norm,
-                            reserve_subtitle_space=bool(subtitle_chunks),
-                        )
-                        pil_base = Image.fromarray(out_rgb).convert("RGBA")
-                        pil_base.alpha_composite(badge)
-                        out_rgb = np.asarray(pil_base.convert("RGB"), dtype=np.uint8)
+                        if 0.24 <= t_norm <= 0.76:
+                            patch = held_lt_cache.get(ev_i)
+                            if ev_i not in held_lt_cache:
+                                badge = render_lower_third_overlay(
+                                    tw, th, theme_id, ev["text"], 0.50,
+                                    reserve_subtitle_space=bool(subtitle_chunks),
+                                )
+                                patch = _crop_rgba_overlay(badge)
+                                held_lt_cache[ev_i] = patch
+                        else:
+                            badge = render_lower_third_overlay(
+                                tw, th, theme_id, ev["text"], t_norm,
+                                reserve_subtitle_space=bool(subtitle_chunks),
+                            )
+                            patch = _crop_rgba_overlay(badge)
+                        out_rgb = _blend_rgba_bbox(out_rgb, patch)
 
                     elif ev["kind"] == "pip_graphic":
                         on_light_bg = True
-                        bg_pil = render_graphic_frame(
-                            grid_bg=grid_bg,
-                            theme_id=theme_id,
-                            headline=ev["headline"],
-                            metric_text=ev.get("metric_text", ""),
-                            t_norm=t_norm,
-                            variant=ev.get("variant", "kinetic_title"),
-                            progress_val=ev.get("progress_val", 0.72),
-                            items=ev.get("items"),
-                        )
-                        bg_arr = np.asarray(bg_pil, dtype=np.uint8)
+                        variant = ev.get("variant", "kinetic_title")
+                        hold_start = 0.78 if variant == "checklist_card" else 0.58
+                        if hold_start <= t_norm <= 0.87 and ev_i in held_bg_cache:
+                            bg_arr = held_bg_cache[ev_i]
+                        else:
+                            bg_pil = render_graphic_frame(
+                                grid_bg=grid_bg,
+                                theme_id=theme_id,
+                                headline=ev["headline"],
+                                metric_text=ev.get("metric_text", ""),
+                                t_norm=t_norm,
+                                variant=variant,
+                                progress_val=ev.get("progress_val", 0.72),
+                                items=ev.get("items"),
+                            )
+                            bg_arr = np.asarray(bg_pil, dtype=np.uint8)
+                            if hold_start <= t_norm <= 0.87:
+                                held_bg_cache[ev_i] = bg_arr
                         morph_in = min(1.0, (t_sec - st) / morph_sec)
                         morph_out = min(1.0, (en - t_sec) / morph_sec)
                         morph = min(morph_in, morph_out)
@@ -1014,22 +1108,28 @@ def render_auto_edit(
                             br_proc.wait()
                             broll_readers.pop(ev_i, None)
 
-                if subtitle_chunks:
-                    while sub_idx < len(subtitle_chunks) and subtitle_chunks[sub_idx]["end"] + 0.12 < t_sec:
-                        sub_idx += 1
-                    if sub_idx < len(subtitle_chunks):
-                        ch = subtitle_chunks[sub_idx]
-                        if ch["start"] - 0.05 <= t_sec <= ch["end"] + 0.12:
-                            sub_ov = render_subtitle_overlay(tw, th, theme_id, ch, t_sec, on_light_bg=on_light_bg)
-                            pil_sub = Image.fromarray(out_rgb).convert("RGBA")
-                            pil_sub.alpha_composite(sub_ov)
-                            out_rgb = np.asarray(pil_sub.convert("RGB"), dtype=np.uint8)
+                if sub_active_chunk is not None:
+                    # Cache subtitle RGBA patch until active spoken word changes!
+                    words = sub_active_chunk.get("words") or []
+                    w_idx = -1
+                    for wi, wd in enumerate(words):
+                        if float(wd.get("start", 0.0)) <= t_sec <= float(wd.get("end", 0.0)) + 0.08:
+                            w_idx = wi
+                            break
+                        if float(wd.get("start", 0.0)) <= t_sec:
+                            w_idx = wi
+                    s_key = (sub_idx, w_idx, on_light_bg)
+                    if s_key != last_sub_key:
+                        sub_ov = render_subtitle_overlay(tw, th, theme_id, sub_active_chunk, t_sec, on_light_bg=on_light_bg)
+                        last_sub_patch = _crop_rgba_overlay(sub_ov)
+                        last_sub_key = s_key
+                    out_rgb = _blend_rgba_bbox(out_rgb, last_sub_patch)
 
                 if writer.stdin:
                     writer.stdin.write(out_rgb.tobytes())
                 frame_idx += 1
 
-                if frame_idx % 15 == 0:
+                if frame_idx % 30 == 0:
                     pct = 42.0 + min(42.0, (frame_idx / total_est_frames) * 42.0)
                     report(pct, f"Compositing motion graphics ({frame_idx}/{total_est_frames}f)")
         finally:
