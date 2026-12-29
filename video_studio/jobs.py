@@ -931,6 +931,7 @@ class JobManager:
             "export_srt": options.export_srt,
             "ai_provider": options.ai_provider,
             "edit_prompt": options.edit_prompt,
+            "layout_style": options.layout_style,
         }
 
         uemail = (user or {}).get("email", "")

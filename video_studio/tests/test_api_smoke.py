@@ -40,15 +40,15 @@ def test_health_readiness_and_authenticated_editor_flow(client: TestClient):
     r = client.get("/api/health/ready")
     assert r.status_code in (200, 503)
 
-    # /editor requires login
-    unauth_editor = client.get("/editor", follow_redirects=False)
-    assert unauth_editor.status_code == 302
+    # /editor is temporarily removed and redirects cleanly to /
+    editor_redir = client.get("/editor", follow_redirects=False)
+    assert editor_redir.status_code == 302
+    assert editor_redir.headers.get("location") == "/"
 
     # Sign in as seeded admin
     login = client.post("/api/auth/login", data={"email": "admin@test.local", "password": "testpass123"})
     assert login.status_code == 200
 
-    assert client.get("/editor").status_code == 200
     assert client.get("/api/renderers").status_code == 200
     assert client.get("/api/workers").status_code == 200
     assert client.get("/api/cache/stats").status_code == 200

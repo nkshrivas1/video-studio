@@ -496,10 +496,18 @@
         : "0 AI credits used";
       footer.appendChild(el("span", "job-credits", creditLabel));
       const actions = el("div", "job-actions");
-      if (job.composition_id) {
-        const editLink = el("a", "ghost-btn", "Open in Editor");
-        editLink.href = `/editor?id=${encodeURIComponent(job.composition_id)}`;
-        actions.appendChild(editLink);
+      if (job.status === "completed") {
+        const expDefs = [
+          { fmt: "premiere", label: "Premiere XML", title: "Download Adobe Premiere Pro / DaVinci Resolve FCP7 XML timeline" },
+          { fmt: "capcut", label: "CapCut", title: "Download CapCut Desktop draft folder ZIP (draft_content.json + SRT)" },
+          { fmt: "vn", label: "VN", title: "Download VN-compatible ZIP (FCPXML v1.9 + FCP7 XML + SRT + markers CSV)" },
+        ];
+        for (const exp of expDefs) {
+          const link = el("a", "ghost-btn", exp.label);
+          link.href = withTokenParam(`/api/jobs/${encodeURIComponent(job.id)}/export/${exp.fmt}`);
+          link.title = exp.title;
+          actions.appendChild(link);
+        }
       }
       if (job.status === "completed" && !job.media_purged && job.result && job.result.edit_summary && job.result.edit_summary.srt_file) {
         const srtName = job.result.edit_summary.srt_file;
@@ -963,6 +971,7 @@
       fd.append("export_srt", "true");
       fd.append("ai_provider", els.aiProviderSelect.value || "off");
       fd.append("edit_prompt", els.editPromptInput.value || "");
+      fd.append("layout_style", (els.form.elements.layout_style && els.form.elements.layout_style.value) || "pip_corner");
     }
     uploadJob(fd);
   });

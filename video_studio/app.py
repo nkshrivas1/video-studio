@@ -34,6 +34,12 @@ from motion_graphics import extract_palette_from_image, list_broll_categories, l
 from renderers import list_backends
 from scene_schema import Composition
 from template_library import instantiate_template, list_template_categories, list_templates
+from timeline_exporter import (
+    build_capcut_draft_zip,
+    build_premiere_fcp7_xml,
+    build_vn_export_zip,
+    extract_job_timeline,
+)
 from processor import (
     FORMAT_PRESETS,
     QUALITY_PRESETS,
@@ -755,6 +761,7 @@ def create_job_from_s3(
     export_srt: bool = Form(True),
     ai_provider: str = Form("off"),
     edit_prompt: str = Form(""),
+    layout_style: str = Form("pip_corner"),
     x_ai_api_key: str | None = Header(default=None),
     user: dict = Depends(require_user),
 ) -> dict:
@@ -788,6 +795,7 @@ def create_job_from_s3(
         export_srt=bool(export_srt),
         ai_provider=(ai_provider or "off").strip().lower() if (ai_provider or "off").strip().lower() in {"off", "gemini", "openai", "ollama", "auto"} else "off",
         edit_prompt=(edit_prompt or "").strip()[:600],
+        layout_style=layout_style if layout_style in {"pip_corner", "pip_bottom_orbit", "split_50_50", "full_cutaway"} else "pip_corner",
     )
     try:
         return job_manager.create_job(
@@ -827,6 +835,7 @@ async def create_job(
     export_srt: bool = Form(True),
     ai_provider: str = Form("off"),
     edit_prompt: str = Form(""),
+    layout_style: str = Form("pip_corner"),
     x_ai_api_key: str | None = Header(default=None),
     user: dict = Depends(require_user),
 ) -> dict:
@@ -924,6 +933,7 @@ async def create_job(
         export_srt=bool(export_srt),
         ai_provider=(ai_provider or "off").strip().lower() if (ai_provider or "off").strip().lower() in {"off", "gemini", "openai", "ollama", "auto"} else "off",
         edit_prompt=(edit_prompt or "").strip()[:600],
+        layout_style=layout_style if layout_style in {"pip_corner", "pip_bottom_orbit", "split_50_50", "full_cutaway"} else "pip_corner",
     )
     try:
         return job_manager.create_job(
@@ -1012,6 +1022,65 @@ def delete_job(job_id: str, user: dict = Depends(require_user)) -> dict:
     _assert_job_access(job, user)
     job_manager.delete_job(job_id)
     return {"deleted": True, "id": job_id}
+
+
+@app.get("/api/jobs/{job_id}/export/{fmt}")
+def export_job_timeline(
+    job_id: str,
+    fmt: str,
+    user: dict = Depends(require_user),
+):
+    target_fmt = (fmt or "").strip().lower()
+    if target_fmt not in {"premiere", "capcut", "vn"}:
+        raise HTTPException(status_code=400, detail="Unsupported export format. Use 'premiere', 'capcut', or 'vn'.")
+    job = job_manager.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    _assert_job_access(job, user)
+    if job.get("status") != "completed":
+        raise HTTPException(status_code=400, detail="Timeline export is available once processing finishes.")
+
+    srt_text = ""
+    srt_name = ((job.get("result") or {}).get("edit_summary") or {}).get("srt_file") or ""
+    if srt_name:
+        paths = job_manager.get_job_paths(job_id)
+        if paths:
+            _, out_dir = paths
+            srt_path = (out_dir / Path(srt_name).name).resolve()
+            if out_dir.resolve() in srt_path.parents and srt_path.is_file():
+                try:
+                    srt_text = srt_path.read_text(encoding="utf-8", errors="replace")
+                except Exception:
+                    srt_text = ""
+
+    comp_doc = None
+    comp_id = job.get("composition_id") or ""
+    if comp_id:
+        crow = job_manager.get_composition(comp_id)
+        if crow and isinstance(crow.get("document"), dict):
+            comp_doc = crow["document"]
+
+    tl = extract_job_timeline(job, srt_text=srt_text, composition=comp_doc)
+    if target_fmt == "premiere":
+        payload = build_premiere_fcp7_xml(tl)
+        return Response(
+            content=payload,
+            media_type="application/xml",
+            headers={"Content-Disposition": f'attachment; filename="{tl.stem}_premiere.xml"'},
+        )
+    if target_fmt == "capcut":
+        payload = build_capcut_draft_zip(tl)
+        return Response(
+            content=payload,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{tl.stem}_capcut_draft.zip"'},
+        )
+    payload = build_vn_export_zip(tl)
+    return Response(
+        content=payload,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{tl.stem}_vn_export.zip"'},
+    )
 
 
 @app.get("/api/jobs/{job_id}/files/{filename}")
@@ -1602,10 +1671,9 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.get("/editor")
-def editor_page(request: Request):
-    if not job_manager.auth.get_user_from_session(request.cookies.get(SESSION_COOKIE)):
-        return RedirectResponse(url="/login?next=/editor", status_code=302)
-    return FileResponse(STATIC_DIR / "editor.html")
+def editor_page():
+    # Built-in editor removed in favor of Premiere Pro / CapCut / VN timeline exports.
+    return RedirectResponse(url="/", status_code=302)
 
 
 @app.get("/login")

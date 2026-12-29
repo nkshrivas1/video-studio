@@ -16,6 +16,7 @@ Turns raw talking-head footage into a crisp, edited video using local FFmpeg + P
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -44,6 +45,7 @@ from motion_graphics import (
     create_circular_mask,
     ease_in_out_cubic,
     find_sfx,
+    get_theme,
     hex_rgb,
     pick_broll_clip,
     register_custom_theme,
@@ -675,6 +677,132 @@ def _composite_pip_frame(
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
+def _crop_cover_rgb(src_rgb: np.ndarray, dst_w: int, dst_h: int, y_bias: float = 0.5) -> np.ndarray:
+    """Resize src_rgb to exact (dst_w, dst_h) using center/face-biased cover crop (zero stretch)."""
+    sh, sw = src_rgb.shape[:2]
+    if sh == dst_h and sw == dst_w:
+        return src_rgb
+    scale = max(dst_w / max(1, sw), dst_h / max(1, sh))
+    nw = max(dst_w, int(round(sw * scale)))
+    nh = max(dst_h, int(round(sh * scale)))
+    resized = Image.fromarray(src_rgb).resize((nw, nh), resample=Image.Resampling.BILINEAR)
+    x0 = max(0, (nw - dst_w) // 2)
+    y0 = max(0, min(nh - dst_h, int(round((nh - dst_h) * y_bias))))
+    return np.asarray(resized.crop((x0, y0, x0 + dst_w, y0 + dst_h)), dtype=np.uint8)
+
+
+def _composite_split_50_50_frame(
+    bg_rgb: np.ndarray,
+    cam_rgb: np.ndarray,
+    morph: float,
+    accent_rgb: tuple[int, int, int],
+) -> np.ndarray:
+    """
+    50:50 vertical split layout:
+    - Top half: motion graphic card or B-roll cutaway.
+    - Bottom half: talking-head speaker (face-centered crop).
+    Smoothly slides in/out as morph moves between 0.0 and 1.0.
+    """
+    h, w = cam_rgb.shape[:2]
+    m = ease_in_out_cubic(morph)
+    if m <= 0.002:
+        return cam_rgb
+
+    mid_y = h // 2
+    top_h = mid_y
+    bot_h = h - mid_y
+    divider = max(4, min(8, h // 220))
+
+    if bg_rgb.shape[0] == top_h and bg_rgb.shape[1] == w:
+        top_img = bg_rgb
+    else:
+        top_img = _crop_cover_rgb(bg_rgb, w, top_h, y_bias=0.5)
+    bot_img = _crop_cover_rgb(cam_rgb, w, bot_h, y_bias=0.22)
+
+    target = np.empty((h, w, 3), dtype=np.uint8)
+    target[:top_h, :, :] = top_img
+    target[top_h:, :, :] = bot_img
+    # Crisp accent divider bar centered on the split line
+    dy1 = max(0, mid_y - divider // 2)
+    dy2 = min(h, dy1 + divider)
+    target[dy1:dy2, :, 0] = accent_rgb[0]
+    target[dy1:dy2, :, 1] = accent_rgb[1]
+    target[dy1:dy2, :, 2] = accent_rgb[2]
+
+    if m >= 0.998:
+        return target
+
+    # Smooth slide transition: top graphic slides down from above while speaker eases onto bottom half
+    out = cam_rgb.copy()
+    reveal_h = max(1, int(round(top_h * m)))
+    out[:reveal_h, :, :] = top_img[top_h - reveal_h:, :, :]
+    # Cross-fade bottom half into face-centered crop
+    bot_blend = out[top_h:, :, :].astype(np.float32) * (1.0 - m) + bot_img.astype(np.float32) * m
+    out[top_h:, :, :] = np.clip(bot_blend, 0, 255).astype(np.uint8)
+    d_y = max(0, min(h - divider, reveal_h - divider // 2))
+    out[d_y:d_y + divider, :, 0] = accent_rgb[0]
+    out[d_y:d_y + divider, :, 1] = accent_rgb[1]
+    out[d_y:d_y + divider, :, 2] = accent_rgb[2]
+    return out
+
+
+def _composite_full_cutaway_frame(
+    bg_rgb: np.ndarray,
+    cam_rgb: np.ndarray,
+    morph: float,
+) -> np.ndarray:
+    """Clean full-screen cutaway cross-fade with zero PiP bubble."""
+    m = ease_in_out_cubic(morph)
+    if m <= 0.002:
+        return cam_rgb
+    if m >= 0.998:
+        return bg_rgb
+    blended = cam_rgb.astype(np.float32) * (1.0 - m) + bg_rgb.astype(np.float32) * m
+    return np.clip(blended, 0, 255).astype(np.uint8)
+
+
+def _apply_event_layout(
+    *,
+    layout_style: str,
+    bg_rgb: np.ndarray,
+    cam_rgb: np.ndarray,
+    mask_2d: np.ndarray,
+    ring_rgba: Image.Image,
+    pip_size: int,
+    pip_centers: dict[str, tuple[float, float]],
+    pip_side: str,
+    event_idx: int,
+    t_norm: float,
+    morph: float,
+    accent_rgb: tuple[int, int, int],
+) -> np.ndarray:
+    if layout_style == "split_50_50":
+        return _composite_split_50_50_frame(bg_rgb, cam_rgb, morph, accent_rgb)
+    if layout_style == "full_cutaway":
+        return _composite_full_cutaway_frame(bg_rgb, cam_rgb, morph)
+    if layout_style == "pip_bottom_orbit":
+        h, w = bg_rgb.shape[:2]
+        half_p = pip_size / 2.0
+        min_x = max(half_p + 18, w * 0.22)
+        max_x = min(w - half_p - 18, w * 0.78)
+        phase = max(0.0, min(1.0, t_norm))
+        glide = 0.5 - 0.5 * math.cos(math.pi * phase)
+        if event_idx % 2 == 1:
+            glide = 1.0 - glide
+        cx = min_x + (max_x - min_x) * glide
+        base_cy = h - max(half_p + 20, h * 0.08 + half_p)
+        cy = base_cy + math.sin(phase * math.pi * 2.0) * min(10.0, h * 0.008)
+        return _composite_pip_frame(
+            bg_rgb=bg_rgb, cam_rgb=cam_rgb, mask_2d=mask_2d, ring_rgba=ring_rgba,
+            pip_size=pip_size, target_cx=cx, target_cy=cy, morph=morph, flip_h=False,
+        )
+    cx, cy = pip_centers.get(pip_side, pip_centers["right"])
+    return _composite_pip_frame(
+        bg_rgb=bg_rgb, cam_rgb=cam_rgb, mask_2d=mask_2d, ring_rgba=ring_rgba,
+        pip_size=pip_size, target_cx=cx, target_cy=cy, morph=morph, flip_h=False,
+    )
+
+
 def _mix_audio_with_sfx(
     base_video: Path,
     edited_video_only: Path,
@@ -775,6 +903,7 @@ def render_auto_edit(
     custom_theme: dict | None = None,
     style_prompt: str = "",
     edit_prompt: str = "",
+    layout_style: str = "pip_corner",
     on_progress: ProgressCallback | None = None,
     cancel_event: threading.Event | None = None,
     checkpoint_dir: Path | None = None,
@@ -1002,8 +1131,16 @@ def render_auto_edit(
                     "visual": str(vis),
                 })
 
-        report(42, f"Rendering audio-synced graphics ({len(events)} beats)")
+        report(42, f"Rendering audio-synced graphics ({len(events)} beats · {layout_style})")
         grid_bg = build_grid_canvas(tw, th, theme_id)
+        split_grid_bg = build_grid_canvas(tw, th // 2, theme_id) if layout_style == "split_50_50" else None
+        try:
+            _theme_obj = get_theme(theme_id)
+            accent_rgb = hex_rgb(_theme_obj.get("accent", "#FF5500")) if isinstance(_theme_obj, dict) else (255, 85, 0)
+        except Exception:
+            accent_rgb = (255, 85, 0)
+        if layout_style not in {"pip_corner", "pip_bottom_orbit", "split_50_50", "full_cutaway"}:
+            layout_style = "pip_corner"
         pip_size = max(180, int(round(min(tw, th) * (0.31 if th > tw else 0.30))))
         if pip_size % 2 == 1:
             pip_size += 1
@@ -1121,7 +1258,7 @@ def render_auto_edit(
                             bg_arr = held_bg_cache[ev_i]
                         else:
                             bg_pil = render_graphic_frame(
-                                grid_bg=grid_bg,
+                                grid_bg=split_grid_bg if split_grid_bg is not None else grid_bg,
                                 theme_id=theme_id,
                                 headline=ev["headline"],
                                 metric_text=ev.get("metric_text", ""),
@@ -1136,17 +1273,19 @@ def render_auto_edit(
                         morph_in = min(1.0, (t_sec - st) / morph_sec)
                         morph_out = min(1.0, (en - t_sec) / morph_sec)
                         morph = min(morph_in, morph_out)
-                        cx, cy = pip_centers.get(ev.get("pip_side", "right"), pip_centers["right"])
-                        out_rgb = _composite_pip_frame(
+                        out_rgb = _apply_event_layout(
+                            layout_style=layout_style,
                             bg_rgb=bg_arr,
                             cam_rgb=out_rgb,
                             mask_2d=mask_2d,
                             ring_rgba=ring_rgba,
                             pip_size=pip_size,
-                            target_cx=cx,
-                            target_cy=cy,
+                            pip_centers=pip_centers,
+                            pip_side=ev.get("pip_side", "right"),
+                            event_idx=ev_i,
+                            t_norm=t_norm,
                             morph=morph,
-                            flip_h=False,
+                            accent_rgb=accent_rgb,
                         )
 
                     elif ev["kind"] == "pip_broll" and ev.get("broll_path"):
@@ -1165,17 +1304,19 @@ def render_auto_edit(
                         morph_in = min(1.0, (t_sec - st) / morph_sec)
                         morph_out = min(1.0, (en - t_sec) / morph_sec)
                         morph = min(morph_in, morph_out)
-                        cx, cy = pip_centers.get(ev.get("pip_side", "left"), pip_centers["left"])
-                        out_rgb = _composite_pip_frame(
+                        out_rgb = _apply_event_layout(
+                            layout_style=layout_style,
                             bg_rgb=bg_arr,
                             cam_rgb=out_rgb,
                             mask_2d=mask_2d,
                             ring_rgba=ring_rgba,
                             pip_size=pip_size,
-                            target_cx=cx,
-                            target_cy=cy,
+                            pip_centers=pip_centers,
+                            pip_side=ev.get("pip_side", "left"),
+                            event_idx=ev_i,
+                            t_norm=t_norm,
                             morph=morph,
-                            flip_h=False,
+                            accent_rgb=accent_rgb,
                         )
                         if t_sec + (1.0 / fps) > en:
                             if br_proc.stdout:
@@ -1310,6 +1451,7 @@ def render_auto_edit(
         "broll_used": broll_clip.name if broll_ev and broll_clip else None,
         "sfx_count": len(sfx_events),
         "theme_id": theme_id,
+        "layout_style": layout_style,
         "audio_synced": bool(transcript.get("segments")),
         "transcript_language": transcript.get("language", ""),
         "transcript_text": transcript.get("full_text", ""),

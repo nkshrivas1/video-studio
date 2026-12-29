@@ -75,6 +75,7 @@ class ProcessOptions:
     export_srt: bool = True
     ai_provider: str = "off"       # off | gemini | openai | auto
     edit_prompt: str = ""
+    layout_style: str = "pip_corner"  # pip_corner | pip_bottom_orbit | split_50_50 | full_cutaway
 
 
 def check_ffmpeg() -> dict:
@@ -485,6 +486,7 @@ def process_video_job(
             custom_theme=custom_theme,
             style_prompt=style_prompt,
             edit_prompt=options.edit_prompt,
+            layout_style=options.layout_style,
             on_progress=on_progress,
             cancel_event=cancel_event,
             checkpoint_dir=output_dir / "_checkpoint",
@@ -512,6 +514,7 @@ def process_video_job(
                 "export_srt": options.export_srt,
                 "ai_provider": options.ai_provider,
                 "edit_prompt": options.edit_prompt,
+                "layout_style": options.layout_style,
                 "normalize_audio": options.normalize_audio,
                 "quality": options.quality,
             },

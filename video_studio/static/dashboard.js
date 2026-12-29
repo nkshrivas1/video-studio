@@ -282,8 +282,7 @@
 
     const s = data.summary || {};
     els.kpiVideos.textContent = String(s.total_videos || 0);
-    const projPart = s.editor_projects > 0 ? ` · ${s.editor_projects} editor proj.` : "";
-    els.kpiVideosSub.textContent = `${s.local_videos || 0} local · ${s.ai_videos || 0} AI${projPart}`;
+    els.kpiVideosSub.textContent = `${s.local_videos || 0} local · ${s.ai_videos || 0} AI`;
     els.kpiTokens.textContent = Number(s.total_tokens || 0).toLocaleString();
     els.kpiCost.textContent = fmtCost(s.total_cost_usd || 0);
     els.kpiSaved.textContent = fmtDur(s.total_silence_saved_sec || 0);

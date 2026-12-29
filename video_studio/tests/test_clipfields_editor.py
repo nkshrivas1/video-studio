@@ -115,10 +115,10 @@ def test_clipfields_end_to_end_creator_workflow(tmp_path: Path, monkeypatch):
 
         comp_id = None
         try:
-            # 1. Create blank composition (editor page loads cleanly)
-            ed = client.get("/editor")
-            assert ed.status_code == 200
-            assert "cf-shell" in ed.text
+            # 1. /editor redirects cleanly to / while built-in editor is disabled
+            ed = client.get("/editor", follow_redirects=False)
+            assert ed.status_code == 302
+            assert ed.headers.get("location") == "/"
 
             c_res = client.post("/api/compositions", json={
                 "document": {

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Video Studio</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
 </head>
 <body>
   <div class="page-shell">
@@ -16,7 +16,6 @@
         </a>
         <nav class="nav-tabs" aria-label="Primary">
           <a href="/" class="nav-tab is-active">Studio</a>
-          <a href="/editor" class="nav-tab">Editor</a>
           <a href="/dashboard" class="nav-tab">Analytics</a>
         </nav>
       </div>
@@ -183,6 +182,48 @@
             <div class="control" style="margin-top:12px;">
               <label for="editPromptInput">Custom Edit Prompt (optional — specific instructions for this video)</label>
               <textarea id="editPromptInput" name="edit_prompt" rows="2" maxlength="600" placeholder="e.g. Cut out the intro greeting, emphasize numbers, keep titles max 2 words, no B-roll"></textarea>
+            </div>
+
+            <div class="control" style="margin-top:14px;">
+              <label>Editing Layout Style</label>
+              <div class="layout-style-grid" role="radiogroup" aria-label="Editing layout style">
+                <label class="layout-style-card">
+                  <input type="radio" name="layout_style" value="pip_corner" checked />
+                  <span class="layout-mini lm-corner" aria-hidden="true">
+                    <i class="lm-gfx"></i>
+                    <i class="lm-cam-dot"></i>
+                  </span>
+                  <span class="ls-title">Corner Circle</span>
+                  <span class="ls-desc">Classic floating avatar</span>
+                </label>
+                <label class="layout-style-card">
+                  <input type="radio" name="layout_style" value="pip_bottom_orbit" />
+                  <span class="layout-mini lm-orbit" aria-hidden="true">
+                    <i class="lm-gfx"></i>
+                    <i class="lm-cam-dot"></i>
+                  </span>
+                  <span class="ls-title">Moving Circle</span>
+                  <span class="ls-desc">Bottom glide · Shorts</span>
+                </label>
+                <label class="layout-style-card">
+                  <input type="radio" name="layout_style" value="split_50_50" />
+                  <span class="layout-mini lm-split" aria-hidden="true">
+                    <i class="lm-top"></i>
+                    <i class="lm-div"></i>
+                    <i class="lm-bot"></i>
+                  </span>
+                  <span class="ls-title">50:50 Split</span>
+                  <span class="ls-desc">Graphics top · You half</span>
+                </label>
+                <label class="layout-style-card">
+                  <input type="radio" name="layout_style" value="full_cutaway" />
+                  <span class="layout-mini lm-full" aria-hidden="true">
+                    <i class="lm-gfx"></i>
+                  </span>
+                  <span class="ls-title">Full Cutaway</span>
+                  <span class="ls-desc">Graphics only + voice</span>
+                </label>
+              </div>
             </div>
 
             <div class="toggle-row">
@@ -400,6 +441,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js" defer></script>
+  <script src="/static/app.js?v=3" defer></script>
 </body>
 </html>
