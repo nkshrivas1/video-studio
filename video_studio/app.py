@@ -482,6 +482,7 @@ def api_analytics(
     is_admin = user.get("role") == "admin"
     data = job_manager.get_analytics(
         scope_user_id=None if is_admin else user["id"],
+        scope_user_email=None if is_admin else user.get("email"),
         filter_user_id=(user_id or None) if is_admin else None,
         filter_provider=provider,
         filter_status=status,
@@ -507,6 +508,7 @@ def api_analytics_csv(
     is_admin = user.get("role") == "admin"
     data = job_manager.get_analytics(
         scope_user_id=None if is_admin else user["id"],
+        scope_user_email=None if is_admin else user.get("email"),
         filter_user_id=(user_id or None) if is_admin else None,
         filter_provider=provider,
         filter_status=status,

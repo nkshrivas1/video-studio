@@ -70,7 +70,6 @@ class S3Store:
         return {
             "configured": bool(self.bucket),
             "enabled": self.enabled,
-            "bucket": self.bucket or None,
             "region": self.region if self.bucket else None,
             "auth_mode": getattr(self, "_auth_mode", None) if self.enabled else None,
             "error": self.last_error or None,

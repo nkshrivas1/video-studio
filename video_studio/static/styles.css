@@ -2079,6 +2079,9 @@ progress::-moz-progress-bar {
 .cf-tl-btns { display: inline-flex; gap: 3px; }
 .cf-tl-lane { position: relative; flex: 1 0 auto; background: #0f121a; }
 .cf-tl-lane.is-drop { background: #261b18; }
-.cf-tl-lane .timeline-clip { top: 4px; height: 26px; font-size: 0.72rem; }
+.cf-tl-lane .timeline-clip { top: 4px; height: 26px; font-size: 0.72rem; padding-right: 22px; }
 .cf-tl-lane .clip-image { background: #0d9488; }
+.clip-del-btn { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; border: none; border-radius: 99px; background: rgba(15, 17, 21, 0.72); color: #fff; font-size: 11px; line-height: 1; padding: 0; cursor: pointer; display: none; align-items: center; justify-content: center; z-index: 6; }
+.timeline-clip:hover .clip-del-btn, .timeline-clip.is-selected .clip-del-btn { display: inline-flex; }
+.clip-del-btn:hover { background: #ef4444; }
 .cf-waveform-svg { position: absolute; left: 0; top: 0; height: 100%; pointer-events: none; opacity: 0.5; fill: #a78bfa; }

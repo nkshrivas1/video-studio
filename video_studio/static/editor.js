@@ -32,6 +32,9 @@
     broll: [],
     aiSuggestions: [],
     lastSavedHash: "",
+    isPlaying: false,
+    rafId: 0,
+    lastFrameMs: 0,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -54,6 +57,7 @@
     stagePlaceholder: $("stagePlaceholder"), renderStatsBar: $("renderStatsBar"),
     stepBackBtn: $("stepBackBtn"), playPauseBtn: $("playPauseBtn"), stepFwdBtn: $("stepFwdBtn"),
     timecodeDisplay: $("timecodeDisplay"), snapToggle: $("snapToggle"), splitAtPlayheadBtn: $("splitAtPlayheadBtn"),
+    deleteSelectedBtn: $("deleteSelectedBtn"),
     zoomOutBtn: $("zoomOutBtn"), zoomRange: $("zoomRange"), zoomInBtn: $("zoomInBtn"),
     inspectorTitle: $("inspectorTitle"), inspectorSub: $("inspectorSub"), inspectorEmpty: $("inspectorEmpty"),
     multiInspector: $("multiInspector"), multiCountLabel: $("multiCountLabel"),
@@ -172,7 +176,101 @@
   }
 
   // ── Live Synchronized Stage Overlay Renderer (60fps, Zero Server Round-Trip!) ──
+  function getContentEndSec() {
+    if (!state.doc) return 4;
+    const vals = [Number(state.doc.duration_sec || 0)];
+    for (const s of state.doc.scenes || []) vals.push(Number(s.end || 0));
+    for (const s of state.doc.subtitles || []) vals.push(Number(s.end || 0));
+    const vid = getPrimaryVideoAsset();
+    if (vid && vid.duration_sec) vals.push(Number(vid.duration_sec));
+    return Math.max(1, ...vals);
+  }
+
+  function stopPlayback() {
+    state.isPlaying = false;
+    if (state.rafId) {
+      cancelAnimationFrame(state.rafId);
+      state.rafId = 0;
+    }
+    state.lastFrameMs = 0;
+    if (!els.sourceVideo.paused) els.sourceVideo.pause();
+    if (!els.previewVideo.paused) els.previewVideo.pause();
+    els.playPauseBtn.textContent = "Play";
+  }
+
+  function tickPlayback(nowMs) {
+    if (!state.isPlaying) return;
+    const v = state.stageMode === "rendered" ? els.previewVideo : els.sourceVideo;
+    const hasActiveVideo = !v.hidden && Boolean(v.getAttribute("src"));
+
+    if (hasActiveVideo) {
+      setPlayhead(v.currentTime || 0, false);
+      if (v.ended || v.paused) {
+        stopPlayback();
+        return;
+      }
+    } else {
+      const dt = state.lastFrameMs ? Math.min(0.1, (nowMs - state.lastFrameMs) / 1000) : 0;
+      state.lastFrameMs = nowMs;
+      const endSec = getContentEndSec();
+      const next = state.playheadSec + dt;
+      if (next >= endSec) {
+        setPlayhead(endSec, false);
+        stopPlayback();
+        return;
+      }
+      setPlayhead(next, false);
+    }
+    state.rafId = requestAnimationFrame(tickPlayback);
+  }
+
+  function togglePlayback() {
+    if (state.isPlaying) {
+      stopPlayback();
+      return;
+    }
+    const v = state.stageMode === "rendered" ? els.previewVideo : els.sourceVideo;
+    const hasActiveVideo = !v.hidden && Boolean(v.getAttribute("src"));
+
+    if (hasActiveVideo) {
+      const vDur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : getContentEndSec();
+      if (v.ended || state.playheadSec >= vDur - 0.05) {
+        state.playheadSec = 0;
+        try { v.currentTime = 0; } catch {}
+      } else if (Math.abs((v.currentTime || 0) - state.playheadSec) > 0.08) {
+        try { v.currentTime = state.playheadSec; } catch {}
+      }
+      state.isPlaying = true;
+      els.playPauseBtn.textContent = "Pause";
+      const p = v.play();
+      if (p && typeof p.then === "function") {
+        p.then(() => {
+          if (!state.isPlaying) return;
+          if (state.rafId) cancelAnimationFrame(state.rafId);
+          state.rafId = requestAnimationFrame(tickPlayback);
+        }).catch((err) => {
+          stopPlayback();
+          const msg = (err && err.message) ? err.message : "Could not play video";
+          els.stageMeta.textContent = `Playback blocked: ${msg}`;
+        });
+      } else {
+        state.rafId = requestAnimationFrame(tickPlayback);
+      }
+    } else {
+      const endSec = getContentEndSec();
+      if (state.playheadSec >= endSec - 0.05) {
+        setPlayhead(0, false);
+      }
+      state.isPlaying = true;
+      state.lastFrameMs = 0;
+      els.playPauseBtn.textContent = "Pause";
+      els.stageMeta.textContent = "Playing timeline preview · 0 AI credits";
+      state.rafId = requestAnimationFrame(tickPlayback);
+    }
+  }
+
   function setStageMode(mode) {
+    stopPlayback();
     state.stageMode = mode;
     els.modeLiveBtn.classList.toggle("is-active", mode === "live");
     els.modeRenderedBtn.classList.toggle("is-active", mode === "rendered");
@@ -191,8 +289,10 @@
 
   function getPrimaryVideoAsset() {
     if (!state.doc || !state.doc.media_assets) return null;
+    if (state.doc.source_media_id === null || state.doc.source_media_id === "") return null;
     const byId = state.doc.media_assets.find((a) => a.id === state.doc.source_media_id);
     if (byId && byId.kind === "video") return byId;
+    if (state.doc.source_media_id) return null;
     return state.doc.media_assets.find((a) => a.kind === "video") || null;
   }
 
@@ -205,6 +305,9 @@
       els.sourceVideo.hidden = false;
       els.stagePlaceholder.hidden = true;
     } else if (state.stageMode === "live") {
+      stopPlayback();
+      els.sourceVideo.removeAttribute("src");
+      try { els.sourceVideo.load(); } catch {}
       els.sourceVideo.hidden = true;
       els.stagePlaceholder.hidden = Boolean(state.doc && (state.doc.scenes || []).some((s) => s.type !== "video_clip"));
     }
@@ -602,10 +705,23 @@
     el.appendChild(span);
 
     el.addEventListener("click", (e) => {
-      if (e.target.classList.contains("trim-handle")) return;
+      if (e.target.classList.contains("trim-handle") || e.target.classList.contains("clip-del-btn")) return;
       selectItem(kind, id, e.shiftKey || e.metaKey || e.ctrlKey);
       setPlayhead(start, true);
     });
+    if (!locked) {
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "clip-del-btn";
+      delBtn.textContent = "×";
+      delBtn.title = "Delete from timeline";
+      delBtn.setAttribute("aria-label", `Delete ${label}`);
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteItems([selKey(kind, id)]);
+      });
+      el.appendChild(delBtn);
+    }
     if (!locked && kind === "scene") {
       el.draggable = true;
       el.addEventListener("dragstart", (e) => { if (state.trim) { e.preventDefault(); return; } state.drag = { kind: "scene", id }; });
@@ -661,10 +777,12 @@
 
     if (!state.doc || (!state.selected && state.multiSelected.size === 0)) {
       els.inspectorEmpty.hidden = false;
+      els.deleteSelectedBtn.disabled = true;
       els.inspectorTitle.textContent = "Inspector";
       els.inspectorSub.textContent = "Select any element";
       return;
     }
+    els.deleteSelectedBtn.disabled = false;
     if (state.multiSelected.size > 1) {
       els.multiInspector.hidden = false;
       els.inspectorTitle.textContent = "Multiple Selected";
@@ -1004,6 +1122,7 @@
   }
 
   async function loadComp(id) {
+    stopPlayback();
     const res = await fetch(`/api/compositions/${encodeURIComponent(id)}`);
     if (!res.ok) return;
     const data = await res.json();
@@ -1109,14 +1228,33 @@
   els.snapToggle.addEventListener("change", () => { state.snapEnabled = els.snapToggle.checked; });
   els.stepBackBtn.addEventListener("click", () => setPlayhead(state.playheadSec - 1 / fps()));
   els.stepFwdBtn.addEventListener("click", () => setPlayhead(state.playheadSec + 1 / fps()));
-  els.playPauseBtn.addEventListener("click", () => {
-    const v = state.stageMode === "rendered" ? els.previewVideo : els.sourceVideo;
-    if (v.hidden) return;
-    if (v.paused) { v.play().catch(() => {}); els.playPauseBtn.textContent = "Pause"; }
-    else { v.pause(); els.playPauseBtn.textContent = "Play"; }
+  els.playPauseBtn.addEventListener("click", togglePlayback);
+  [els.sourceVideo, els.previewVideo].forEach((vidEl) => {
+    vidEl.addEventListener("timeupdate", () => {
+      if (vidEl === (state.stageMode === "rendered" ? els.previewVideo : els.sourceVideo) && !vidEl.hidden) {
+        setPlayhead(vidEl.currentTime || 0, false);
+      }
+    });
+    vidEl.addEventListener("play", () => {
+      if (vidEl !== (state.stageMode === "rendered" ? els.previewVideo : els.sourceVideo) || vidEl.hidden) return;
+      state.isPlaying = true;
+      els.playPauseBtn.textContent = "Pause";
+      if (!state.rafId) state.rafId = requestAnimationFrame(tickPlayback);
+    });
+    vidEl.addEventListener("pause", () => {
+      if (vidEl !== (state.stageMode === "rendered" ? els.previewVideo : els.sourceVideo) || vidEl.hidden) return;
+      if (!vidEl.ended && state.isPlaying) stopPlayback();
+    });
+    vidEl.addEventListener("ended", () => {
+      if (vidEl !== (state.stageMode === "rendered" ? els.previewVideo : els.sourceVideo) || vidEl.hidden) return;
+      stopPlayback();
+    });
+    vidEl.addEventListener("error", () => {
+      if (vidEl !== (state.stageMode === "rendered" ? els.previewVideo : els.sourceVideo) || vidEl.hidden) return;
+      stopPlayback();
+      els.stageMeta.textContent = "Video failed to decode in browser — click Preview to transcode MP4.";
+    });
   });
-  els.sourceVideo.addEventListener("timeupdate", () => setPlayhead(els.sourceVideo.currentTime || 0, false));
-  els.previewVideo.addEventListener("timeupdate", () => setPlayhead(els.previewVideo.currentTime || 0, false));
 
   els.splitAtPlayheadBtn.addEventListener("click", () => {
     if (!state.selected || state.selected.kind !== "scene") return;
@@ -1147,8 +1285,50 @@
   els.scMoveUpBtn.addEventListener("click", () => { const sc = state.doc.scenes.find((x) => x.id === state.selected.id); if (!sc || isLocked(sc.track_id)) return; pushUndo(); const d = Math.min(sc.start, 0.5); sc.start = snapFrame(sc.start - d); sc.end = snapFrame(sc.end - d); renderTimeline(); renderInspector(); renderLiveOverlays(); scheduleAutosave(); });
   els.scMoveDownBtn.addEventListener("click", () => { const sc = state.doc.scenes.find((x) => x.id === state.selected.id); if (!sc || isLocked(sc.track_id)) return; pushUndo(); sc.start = snapFrame(sc.start + 0.5); sc.end = snapFrame(sc.end + 0.5); renderTimeline(); renderInspector(); renderLiveOverlays(); scheduleAutosave(); });
   els.scDupBtn.addEventListener("click", () => { const sc = state.doc.scenes.find((x) => x.id === state.selected.id); if (!sc || isLocked(sc.track_id)) return; pushUndo(); const cp = clone(sc); cp.id = uid("sc"); const sp = sc.end - sc.start; cp.start = sc.end; cp.end = snapFrame(sc.end + sp); state.doc.scenes.push(cp); selectItem("scene", cp.id); scheduleAutosave(); });
-  els.scDelBtn.addEventListener("click", () => { if (!state.selected) return; pushUndo(); state.doc.scenes = state.doc.scenes.filter((x) => x.id !== state.selected.id); state.selected = null; state.multiSelected.clear(); renderTimeline(); renderInspector(); renderLiveOverlays(); scheduleAutosave(); });
-  els.subDelBtn.addEventListener("click", () => { if (!state.selected) return; pushUndo(); state.doc.subtitles = state.doc.subtitles.filter((x) => x.id !== state.selected.id); state.selected = null; state.multiSelected.clear(); renderTranscriptList(); renderTimeline(); renderInspector(); renderLiveOverlays(); scheduleAutosave(); });
+  function deleteItems(keys) {
+    if (!state.doc || !keys || !keys.length) return;
+    const toRemove = [];
+    for (const k of keys) {
+      const [kind, id] = k.split(":");
+      if (kind === "scene") {
+        const sc = (state.doc.scenes || []).find((x) => x.id === id);
+        if (sc && !isLocked(sc.track_id)) toRemove.push({ kind, id, sc });
+      } else if (kind === "sub" && !isLocked("trk_subtitles")) {
+        const sub = (state.doc.subtitles || []).find((x) => x.id === id);
+        if (sub) toRemove.push({ kind, id, sub });
+      }
+    }
+    if (!toRemove.length) return;
+    pushUndo();
+    let removedVideo = false;
+    for (const item of toRemove) {
+      if (item.kind === "scene") {
+        state.doc.scenes = state.doc.scenes.filter((x) => x.id !== item.id);
+        if (item.sc.type === "video_clip" || item.sc.id === "sc_base_video") {
+          state.doc.source_media_id = null;
+          removedVideo = true;
+        }
+        state.multiSelected.delete(selKey("scene", item.id));
+        if (state.selected && state.selected.kind === "scene" && state.selected.id === item.id) state.selected = null;
+      } else {
+        state.doc.subtitles = state.doc.subtitles.filter((x) => x.id !== item.id);
+        state.transcriptChecked.delete(item.id);
+        state.multiSelected.delete(selKey("sub", item.id));
+        if (state.selected && state.selected.kind === "sub" && state.selected.id === item.id) state.selected = null;
+      }
+    }
+    if (removedVideo) syncSourceVideo();
+    renderTranscriptList(); renderTimeline(); renderInspector(); renderLiveOverlays(); scheduleAutosave();
+  }
+
+  function deleteSelectedItems() {
+    if (state.multiSelected.size > 0) deleteItems(Array.from(state.multiSelected));
+    else if (state.selected) deleteItems([selKey(state.selected.kind, state.selected.id)]);
+  }
+
+  els.deleteSelectedBtn.addEventListener("click", deleteSelectedItems);
+  els.scDelBtn.addEventListener("click", () => { if (state.selected && state.selected.kind === "scene") deleteItems([selKey("scene", state.selected.id)]); });
+  els.subDelBtn.addEventListener("click", () => { if (state.selected && state.selected.kind === "sub") deleteItems([selKey("sub", state.selected.id)]); });
 
   // Multi-selection bulk actions
   function shiftMulti(delta) {
@@ -1176,19 +1356,10 @@
     }
     renderTranscriptList(); renderTimeline(); renderLiveOverlays(); scheduleAutosave();
   });
-  els.multiDelBtn.addEventListener("click", () => {
-    pushUndo();
-    for (const k of state.multiSelected) {
-      const [kind, id] = k.split(":");
-      if (kind === "scene") state.doc.scenes = state.doc.scenes.filter((x) => x.id !== id);
-      else state.doc.subtitles = state.doc.subtitles.filter((x) => x.id !== id);
-    }
-    state.selected = null; state.multiSelected.clear();
-    renderTranscriptList(); renderTimeline(); renderInspector(); renderLiveOverlays(); scheduleAutosave();
-  });
+  els.multiDelBtn.addEventListener("click", deleteSelectedItems);
 
-  els.undoBtn.addEventListener("click", () => { if (!state.undoStack.length) return; state.redoStack.push(JSON.stringify(state.doc)); state.doc = JSON.parse(state.undoStack.pop()); els.undoBtn.disabled = !state.undoStack.length; els.redoBtn.disabled = false; renderMediaList(); renderTranscriptList(); renderTimeline(); renderInspector(); renderLiveOverlays(); scheduleAutosave(); });
-  els.redoBtn.addEventListener("click", () => { if (!state.redoStack.length) return; state.undoStack.push(JSON.stringify(state.doc)); state.doc = JSON.parse(state.redoStack.pop()); els.redoBtn.disabled = !state.redoStack.length; els.undoBtn.disabled = false; renderMediaList(); renderTranscriptList(); renderTimeline(); renderInspector(); renderLiveOverlays(); scheduleAutosave(); });
+  els.undoBtn.addEventListener("click", () => { if (!state.undoStack.length) return; state.redoStack.push(JSON.stringify(state.doc)); state.doc = JSON.parse(state.undoStack.pop()); els.undoBtn.disabled = !state.undoStack.length; els.redoBtn.disabled = false; renderMediaList(); renderTranscriptList(); syncSourceVideo(); renderTimeline(); renderInspector(); renderLiveOverlays(); scheduleAutosave(); });
+  els.redoBtn.addEventListener("click", () => { if (!state.redoStack.length) return; state.undoStack.push(JSON.stringify(state.doc)); state.doc = JSON.parse(state.redoStack.pop()); els.redoBtn.disabled = !state.redoStack.length; els.undoBtn.disabled = false; renderMediaList(); renderTranscriptList(); syncSourceVideo(); renderTimeline(); renderInspector(); renderLiveOverlays(); scheduleAutosave(); });
 
   window.addEventListener("keydown", (e) => {
     if (document.activeElement && (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName) || document.activeElement.isContentEditable)) return;
@@ -1201,9 +1372,7 @@
     else if (e.key === "ArrowRight") { e.preventDefault(); els.stepFwdBtn.click(); }
     else if (e.key.toLowerCase() === "s") { e.preventDefault(); els.splitAtPlayheadBtn.click(); }
     else if (e.key === "Delete" || e.key === "Backspace") {
-      if (state.multiSelected.size > 1) { e.preventDefault(); els.multiDelBtn.click(); }
-      else if (state.selected && state.selected.kind === "scene") { e.preventDefault(); els.scDelBtn.click(); }
-      else if (state.selected && state.selected.kind === "sub") { e.preventDefault(); els.subDelBtn.click(); }
+      if (state.multiSelected.size > 0 || state.selected) { e.preventDefault(); deleteSelectedItems(); }
     }
   });
 

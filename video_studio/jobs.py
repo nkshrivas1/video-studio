@@ -377,6 +377,14 @@ class JobManager:
                         ON CONFLICT(id) DO UPDATE SET
                             status=excluded.status, stage=excluded.stage, error=excluded.error,
                             result_json=excluded.result_json, media_purged=excluded.media_purged,
+                            user_id=CASE WHEN excluded.user_id != '' THEN excluded.user_id ELSE jobs.user_id END,
+                            user_email=CASE WHEN excluded.user_email != '' THEN excluded.user_email ELSE jobs.user_email END,
+                            ai_provider=excluded.ai_provider, ai_model=excluded.ai_model,
+                            ai_tokens_used=excluded.ai_tokens_used, estimated_cost_usd=excluded.estimated_cost_usd,
+                            source_duration_sec=excluded.source_duration_sec, edited_duration_sec=excluded.edited_duration_sec,
+                            elapsed_sec=excluded.elapsed_sec, output_size_mb=excluded.output_size_mb,
+                            retakes_removed=excluded.retakes_removed, silence_removed_sec=excluded.silence_removed_sec,
+                            mode=excluded.mode, output_format=excluded.output_format,
                             s3_input_key=excluded.s3_input_key, s3_output_keys_json=excluded.s3_output_keys_json,
                             worker_id=excluded.worker_id, heartbeat_at=excluded.heartbeat_at,
                             lease_expires_at=excluded.lease_expires_at, attempt_count=excluded.attempt_count,
@@ -1311,6 +1319,7 @@ class JobManager:
         self,
         *,
         scope_user_id: str | None = None,
+        scope_user_email: str | None = None,
         filter_user_id: str | None = None,
         filter_provider: str | None = None,
         filter_status: str | None = None,
@@ -1318,10 +1327,12 @@ class JobManager:
     ) -> dict:
         clauses: list[str] = []
         params: list = []
-        effective_user = scope_user_id or filter_user_id
-        if effective_user:
+        if scope_user_id and scope_user_email:
+            clauses.append("(user_id = ? OR (LOWER(user_email) = LOWER(?) AND user_email != ''))")
+            params.extend([scope_user_id, scope_user_email])
+        elif scope_user_id or filter_user_id:
             clauses.append("user_id = ?")
-            params.append(effective_user)
+            params.append(scope_user_id or filter_user_id)
         if filter_provider and filter_provider != "all":
             clauses.append("ai_provider = ?")
             params.append(filter_provider)
@@ -1335,6 +1346,10 @@ class JobManager:
                 f"SELECT * FROM jobs {where_sql} ORDER BY created_at DESC LIMIT ?",
                 params + [limit],
             ).fetchall()
+            comp_count = self._conn.execute(
+                "SELECT COUNT(*) FROM compositions WHERE user_id = ?" if scope_user_id else "SELECT COUNT(*) FROM compositions",
+                (scope_user_id,) if scope_user_id else (),
+            ).fetchone()[0]
 
         total_videos = len(rows)
         completed = 0
@@ -1417,6 +1432,7 @@ class JobManager:
                 "failed_videos": failed,
                 "local_videos": local_videos,
                 "ai_videos": ai_videos,
+                "editor_projects": int(comp_count or 0),
                 "total_tokens": total_tokens,
                 "total_cost_usd": round(total_cost, 6),
                 "total_silence_saved_sec": round(total_silence, 1),

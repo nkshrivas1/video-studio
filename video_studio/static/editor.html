@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Creator Editor — Video Studio</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=2" />
 </head>
 <body class="cf-body">
   <div class="cf-shell">
@@ -194,6 +194,7 @@
           <div class="cf-transport-group">
             <label class="cf-check"><input id="snapToggle" type="checkbox" checked /> Snap</label>
             <button id="splitAtPlayheadBtn" type="button" class="cf-btn" title="Split selected clip at playhead (S)">Split</button>
+            <button id="deleteSelectedBtn" type="button" class="cf-btn cf-btn-danger" title="Delete selected item(s) from timeline (Del/Backspace)" disabled>Delete</button>
             <button id="zoomOutBtn" type="button" class="cf-btn" title="Zoom out">-</button>
             <input id="zoomRange" type="range" min="24" max="160" step="4" value="60" aria-label="Timeline zoom" />
             <button id="zoomInBtn" type="button" class="cf-btn" title="Zoom in">+</button>
@@ -367,6 +368,6 @@
       </div>
     </section>
   </div>
-  <script src="/static/editor.js"></script>
+  <script src="/static/editor.js?v=3"></script>
 </body>
 </html>

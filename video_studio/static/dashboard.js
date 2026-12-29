@@ -113,7 +113,10 @@
     els.videosTableBody.replaceChildren();
     if (!videos || videos.length === 0) {
       const tr = document.createElement("tr");
-      const td = el("td", "table-empty", "No matching videos found.");
+      const msg = isAdmin
+        ? "No matching videos found."
+        : "No processed Studio videos yet for your account. Upload a video in Studio to track tokens, cost, and cuts here.";
+      const td = el("td", "table-empty", msg);
       td.colSpan = 10;
       tr.appendChild(td);
       els.videosTableBody.appendChild(tr);
@@ -123,7 +126,7 @@
     for (const v of videos) {
       const tr = document.createElement("tr");
       const nameTd = el("td", "cell-name");
-      nameTd.appendChild(el("div", "cell-title", v.original_name));
+      nameTd.appendChild(el("div", "cell-title", v.original_name || "Untitled"));
       const storageTag = v.media_purged ? " · File deleted" : " · File active";
       nameTd.appendChild(el("div", "cell-sub", (v.created_at || "").replace("T", " ").replace("+00:00", " UTC") + storageTag));
 
@@ -133,23 +136,24 @@
       const cutsStr = (v.retakes_removed > 0 || v.silence_removed_sec > 0)
         ? `-${v.silence_removed_sec}s / ${v.retakes_removed} ret.`
         : "—";
-      const engLabel = v.ai_provider === "local"
+      const prov = (v.ai_provider || "local");
+      const engLabel = prov === "local"
         ? "Local (0 cr)"
-        : `${v.ai_provider.toUpperCase()}${v.ai_model ? " · " + v.ai_model : ""}`;
+        : `${prov.toUpperCase()}${v.ai_model ? " · " + v.ai_model : ""}`;
 
       const statusTd = document.createElement("td");
       statusTd.appendChild(el("span", `job-badge ${v.status}`, v.status));
 
       tr.append(
         nameTd,
-        el("td", "cell-sub", v.user_email),
-        el("td", "", `${v.mode.replace("_", " ")} · ${v.output_format}`),
+        el("td", "cell-sub", v.user_email || "—"),
+        el("td", "", `${(v.mode || "auto_edit").replaceAll("_", " ")} · ${v.output_format || "16:9"}`),
         el("td", "num-mono", durStr),
         el("td", "num-mono", cutsStr),
         el("td", "", engLabel),
-        el("td", "num num-mono", v.ai_tokens_used.toLocaleString()),
+        el("td", "num num-mono", Number(v.ai_tokens_used || 0).toLocaleString()),
         el("td", "num num-mono", fmtCost(v.estimated_cost_usd)),
-        el("td", "num num-mono", `${v.elapsed_sec}s`),
+        el("td", "num num-mono", `${Number(v.elapsed_sec || 0)}s`),
         statusTd
       );
       els.videosTableBody.appendChild(tr);
@@ -220,12 +224,31 @@
   async function loadAnalytics() {
     const q = buildFilterQuery();
     els.exportCsvBtn.href = `/api/analytics/export.csv${q ? "?" + q : ""}`;
-    const res = await fetch(`/api/analytics${q ? "?" + q : ""}`);
+    let res;
+    try {
+      res = await fetch(`/api/analytics${q ? "?" + q : ""}`);
+    } catch {
+      els.videosTableBody.replaceChildren();
+      const tr = document.createElement("tr");
+      const td = el("td", "table-empty", "Could not load analytics (network error). Click Refresh to retry.");
+      td.colSpan = 10;
+      tr.appendChild(td);
+      els.videosTableBody.appendChild(tr);
+      return;
+    }
     if (res.status === 401) {
       window.location.href = "/login?next=/dashboard";
       return;
     }
-    if (!res.ok) return;
+    if (!res.ok) {
+      els.videosTableBody.replaceChildren();
+      const tr = document.createElement("tr");
+      const td = el("td", "table-empty", `Analytics failed to load (HTTP ${res.status}).`);
+      td.colSpan = 10;
+      tr.appendChild(td);
+      els.videosTableBody.appendChild(tr);
+      return;
+    }
     const data = await res.json();
     currentUser = data.current_user;
     isAdmin = Boolean(data.is_admin);
@@ -237,7 +260,7 @@
       els.queueDashBadge.className = q.queue_full ? "status-pill status-err" : "status-pill status-neutral";
     }
     if (data.s3 && data.s3.enabled) {
-      els.s3Badge.textContent = `S3: ${data.s3.bucket}`;
+      els.s3Badge.textContent = "Cloud Storage";
       els.s3Badge.className = "status-pill status-ok";
       els.s3Badge.hidden = false;
     } else {
@@ -259,7 +282,8 @@
 
     const s = data.summary || {};
     els.kpiVideos.textContent = String(s.total_videos || 0);
-    els.kpiVideosSub.textContent = `${s.local_videos || 0} local · ${s.ai_videos || 0} AI`;
+    const projPart = s.editor_projects > 0 ? ` · ${s.editor_projects} editor proj.` : "";
+    els.kpiVideosSub.textContent = `${s.local_videos || 0} local · ${s.ai_videos || 0} AI${projPart}`;
     els.kpiTokens.textContent = Number(s.total_tokens || 0).toLocaleString();
     els.kpiCost.textContent = fmtCost(s.total_cost_usd || 0);
     els.kpiSaved.textContent = fmtDur(s.total_silence_saved_sec || 0);
