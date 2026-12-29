@@ -1158,7 +1158,365 @@ def api_delete_composition(comp_id: str, user: dict = Depends(require_user)) -> 
         raise HTTPException(status_code=404, detail="Composition not found.")
     _assert_comp_access(existing, user)
     job_manager.delete_composition(comp_id)
+    media_dir = DATA_DIR / "editor_media" / comp_id
+    if media_dir.exists():
+        shutil.rmtree(media_dir, ignore_errors=True)
     return {"deleted": True, "id": comp_id}
+
+
+def _existing_uid(row: dict, user: dict) -> str:
+    return row.get("user_id") or user["id"]
+
+
+def _probe_audio_duration(audio_path: Path) -> float:
+    import subprocess
+    try:
+        res = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=15, check=False,
+        )
+        return max(0.0, float((res.stdout or "0").strip())) if res.returncode == 0 else 0.0
+    except Exception:
+        return 0.0
+
+
+def _extract_waveform_peaks(media_path: Path, bars: int = 120) -> list[float]:
+    """Compute normalized [0..1] audio waveform peaks using FFmpeg + NumPy (zero extra deps)."""
+    import subprocess
+    import numpy as np
+
+    try:
+        res = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(media_path),
+             "-vn", "-sn", "-dn", "-ac", "1", "-ar", "4000", "-f", "s16le", "pipe:1"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout:
+            return []
+        pcm = np.frombuffer(res.stdout, dtype=np.int16)
+        if pcm.size == 0:
+            return []
+        samples = np.abs(pcm.astype(np.float32))
+        chunk = max(1, samples.size // bars)
+        peaks = []
+        for i in range(bars):
+            sl = samples[i * chunk : (i + 1) * chunk]
+            peaks.append(float(sl.max()) if sl.size else 0.0)
+        mx = max(peaks) or 1.0
+        return [round(p / mx, 3) for p in peaks]
+    except Exception:
+        return []
+
+
+_EDITOR_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+_EDITOR_AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".aac"}
+
+
+@app.post("/api/compositions/{comp_id}/media")
+async def api_upload_composition_media(
+    comp_id: str,
+    file: UploadFile = File(...),
+    user: dict = Depends(require_user),
+) -> dict:
+    row = job_manager.get_composition(comp_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Composition not found.")
+    _assert_comp_access(row, user)
+
+    safe_name = _safe_filename(file.filename or "asset.png")
+    ext = Path(safe_name).suffix.lower()
+    if ext in VIDEO_EXTS:
+        kind = "video"
+    elif ext in _EDITOR_IMAGE_EXTS:
+        kind = "image"
+    elif ext in _EDITOR_AUDIO_EXTS:
+        kind = "audio"
+    else:
+        raise HTTPException(status_code=400, detail=f"Unsupported file type '{ext}'. Upload video, image, or audio.")
+
+    media_id = f"med_{uuid.uuid4().hex[:8]}"
+    media_dir = DATA_DIR / "editor_media" / comp_id
+    media_dir.mkdir(parents=True, exist_ok=True)
+    target = media_dir / f"{media_id}_{safe_name}"
+
+    written = 0
+    max_bytes = 250 * 1024 * 1024 if kind != "image" else 15 * 1024 * 1024
+    try:
+        with target.open("wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                written += len(chunk)
+                if written > max_bytes:
+                    raise HTTPException(status_code=413, detail=f"Editor media exceeds {max_bytes // (1024 * 1024)} MB limit.")
+                out.write(chunk)
+    except HTTPException:
+        target.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
+
+    duration_sec = 0.0
+    width = 0
+    height = 0
+    peaks: list[float] = []
+    if kind == "image":
+        try:
+            from PIL import Image as _PILImage
+            with _PILImage.open(target) as im:
+                width, height = im.size
+        except Exception:
+            pass
+    elif kind == "video":
+        try:
+            from processor import probe_video as _probe
+            meta = _probe(target)
+            duration_sec = float(meta.get("duration") or 0.0)
+            width = int(meta.get("width") or 0)
+            height = int(meta.get("height") or 0)
+            if meta.get("has_audio"):
+                peaks = _extract_waveform_peaks(target, bars=120)
+        except Exception as exc:
+            target.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail=f"Could not read video: {exc}") from exc
+    else:
+        duration_sec = _probe_audio_duration(target)
+        peaks = _extract_waveform_peaks(target, bars=120)
+
+    url = f"/api/compositions/{comp_id}/media/{media_id}"
+    asset = {
+        "id": media_id,
+        "kind": kind,
+        "name": safe_name,
+        "url": url,
+        "local_path": str(target),
+        "duration_sec": round(duration_sec, 3),
+        "width": width,
+        "height": height,
+        "size_bytes": written,
+        "peaks": peaks,
+    }
+
+    doc = dict(row["document"])
+    assets = list(doc.get("media_assets") or [])
+    assets.append(asset)
+    doc["media_assets"] = assets
+
+    if kind == "video":
+        doc["source_media_id"] = media_id
+        scenes = list(doc.get("scenes") or [])
+        scenes = [s for s in scenes if s.get("id") != "sc_base_video"]
+        scenes.insert(0, {
+            "id": "sc_base_video",
+            "track_id": "trk_video",
+            "type": "video_clip",
+            "label": safe_name[:36],
+            "start": 0.0,
+            "end": max(1.0, round(duration_sec, 3)),
+            "asset_path": str(target),
+            "asset_label": media_id,
+        })
+        doc["scenes"] = scenes
+        doc["duration_sec"] = max(float(doc.get("duration_sec") or 0.0), round(duration_sec, 3))
+
+    saved = job_manager.save_composition(doc, user_id=_existing_uid(row, user), job_id=row.get("job_id", ""), comp_id=comp_id)
+    return {"asset": asset, "composition": saved}
+
+
+@app.get("/api/compositions/{comp_id}/media/{media_id}")
+def api_get_composition_media(comp_id: str, media_id: str, user: dict = Depends(require_user)):
+    row = job_manager.get_composition(comp_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Composition not found.")
+    _assert_comp_access(row, user)
+    assets = (row["document"] or {}).get("media_assets") or []
+    asset = next((a for a in assets if a.get("id") == media_id), None)
+    if not asset or not asset.get("local_path"):
+        raise HTTPException(status_code=404, detail="Media asset not found.")
+    p = Path(asset["local_path"]).resolve()
+    media_root = (DATA_DIR / "editor_media" / comp_id).resolve()
+    if media_root not in p.parents or not p.is_file():
+        raise HTTPException(status_code=404, detail="Media file missing.")
+    return FileResponse(p)
+
+
+@app.get("/api/compositions/{comp_id}/broll")
+def api_list_editor_broll(comp_id: str, user: dict = Depends(require_user)) -> dict:
+    row = job_manager.get_composition(comp_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Composition not found.")
+    _assert_comp_access(row, user)
+    sdir = resolve_styles_dir()
+    items = []
+    if sdir:
+        bd = sdir / "B rolls"
+        if bd.is_dir():
+            for fp in sorted(bd.glob("*.mp4")):
+                if fp.name.startswith("._"):
+                    continue
+                items.append({
+                    "name": fp.name,
+                    "label": fp.stem.replace("_horizontal_16x9", "").replace("_", " ").title(),
+                    "path": str(fp),
+                })
+    return {"broll": items[:40]}
+
+
+@app.post("/api/compositions/{comp_id}/transcribe")
+def api_transcribe_composition(comp_id: str, user: dict = Depends(require_user)) -> dict:
+    row = job_manager.get_composition(comp_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Composition not found.")
+    _assert_comp_access(row, user)
+    doc = dict(row["document"])
+    assets = doc.get("media_assets") or []
+    src_id = doc.get("source_media_id")
+    src_asset = next((a for a in assets if a.get("id") == src_id), None)
+    if not src_asset:
+        src_asset = next((a for a in assets if a.get("kind") in ("video", "audio")), None)
+    if not src_asset or not src_asset.get("local_path") or not Path(src_asset["local_path"]).is_file():
+        raise HTTPException(status_code=400, detail="Upload a raw video or audio clip in the Media panel first.")
+
+    from audio_director import transcribe_audio_local
+    try:
+        tr = transcribe_audio_local(Path(src_asset["local_path"]))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Transcription failed: {exc}") from exc
+
+    cues = []
+    for idx, seg in enumerate(tr.get("segments") or []):
+        txt = str(seg.get("text") or "").strip()
+        if not txt:
+            continue
+        st = max(0.0, float(seg.get("start") or 0.0))
+        en = max(st + 0.4, float(seg.get("end") or (st + 1.0)))
+        cues.append({
+            "id": f"sub_{idx+1}",
+            "start": round(st, 3),
+            "end": round(en, 3),
+            "text": txt,
+            "enabled": True,
+            "words": list(seg.get("words") or []),
+        })
+    doc["subtitles"] = cues
+    doc.setdefault("metadata", {})["transcript_language"] = tr.get("language", "")
+    saved = job_manager.save_composition(doc, user_id=_existing_uid(row, user), job_id=row.get("job_id", ""), comp_id=comp_id)
+    return {"language": tr.get("language", ""), "cue_count": len(cues), "composition": saved}
+
+
+@app.post("/api/compositions/{comp_id}/ai-suggest")
+async def api_ai_suggest_composition(
+    comp_id: str,
+    request: Request,
+    x_ai_api_key: str | None = Header(default=None),
+    user: dict = Depends(require_user),
+) -> dict:
+    """Strictly optional AI assist returning reviewable, editable suggestion items (never auto-locks manual edits)."""
+    row = job_manager.get_composition(comp_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Composition not found.")
+    _assert_comp_access(row, user)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    action = str(body.get("action") or "first_draft").strip().lower()
+    provider = str(body.get("provider") or "local").strip().lower()
+    prompt_note = str(body.get("prompt") or "").strip()[:400]
+
+    doc = row["document"]
+    subs = [s for s in (doc.get("subtitles") or []) if s.get("enabled", True)]
+    duration = float(doc.get("duration_sec") or 12.0)
+    transcript = {
+        "segments": [{"start": s["start"], "end": s["end"], "text": s["text"], "words": s.get("words") or []} for s in subs],
+        "full_text": " ".join(s["text"] for s in subs),
+    }
+
+    from audio_director import build_audio_synced_plan
+    from ai_providers.pricing import estimate_cost_usd
+    from scene_schema import legacy_events_to_composition
+
+    if not transcript["segments"]:
+        # Even without a transcript, return clean deterministic starter suggestions (0 AI credits)
+        return {
+            "provider": "local",
+            "model": "",
+            "tokens": 0,
+            "cost_usd": 0.0,
+            "note": "Upload a video and run Transcribe first for audio-synced suggestions. Showing starter layout.",
+            "suggestions": [
+                {"kind": "scene", "label": "Opening Hook", "reason": "Strong first 3s title", "scene": {"track_id": "trk_graphics", "type": "kinetic_title", "label": "Opening Hook", "start": 0.0, "end": 3.0, "headline": doc.get("title") or "Opening Hook"}},
+                {"kind": "scene", "label": "Key Stat", "reason": "Mid-video visual emphasis", "scene": {"track_id": "trk_graphics", "type": "metric_pulse", "label": "Key Stat", "start": 3.5, "end": 6.5, "headline": "Core Metric", "metric_text": "92%", "progress_val": 0.92}},
+            ],
+        }
+
+    eff_provider = "off" if provider == "local" else provider
+    events, beat_table, ai_meta = build_audio_synced_plan(
+        transcript,
+        duration,
+        styles_dir=resolve_styles_dir(),
+        user_headline="",
+        user_keywords="",
+        broll_category="auto",
+        include_broll=(action in ("broll", "first_draft")),
+        ai_provider=eff_provider,
+        ai_api_key=(x_ai_api_key or "").strip(),
+        edit_prompt=prompt_note or f"Action focus: {action}",
+    )
+
+    suggestions: list[dict] = []
+    if action == "captions":
+        for s in subs[:20]:
+            suggestions.append({
+                "kind": "scene",
+                "label": s["text"][:32],
+                "reason": "Caption beat from transcript",
+                "scene": {
+                    "track_id": "trk_text",
+                    "type": "lower_third",
+                    "label": s["text"][:28],
+                    "start": round(float(s["start"]), 2),
+                    "end": round(max(float(s["start"]) + 1.2, float(s["end"])), 2),
+                    "headline": s["text"][:80],
+                },
+            })
+    else:
+        tmp_comp = legacy_events_to_composition(
+            title=doc.get("title") or "Suggested",
+            width=int(doc.get("width") or 1920),
+            height=int(doc.get("height") or 1080),
+            fps=float(doc.get("fps") or 30.0),
+            duration_sec=duration,
+            theme_dict=doc.get("theme") or {},
+            events=events,
+        )
+        for sc in tmp_comp.scenes:
+            if sc.type == "video_clip":
+                continue
+            if action == "broll" and sc.type != "broll_scene":
+                continue
+            if action == "emphasis" and sc.type not in ("metric_pulse", "callout_card", "kinetic_title", "checklist_card"):
+                continue
+            suggestions.append({
+                "kind": "scene",
+                "label": sc.label or sc.headline or sc.type,
+                "reason": f"{sc.type.replace('_', ' ')} at {sc.start:.1f}s",
+                "scene": sc.model_dump(),
+            })
+
+    prov_used = ai_meta.get("provider") or "local"
+    model_used = ai_meta.get("model") or ""
+    tokens = int(ai_meta.get("tokens") or 0)
+    return {
+        "provider": prov_used,
+        "model": model_used,
+        "tokens": tokens,
+        "cost_usd": estimate_cost_usd(prov_used, model_used, total_tokens=tokens),
+        "error": ai_meta.get("error"),
+        "suggestions": suggestions[:25],
+    }
 
 
 def _render_comp_tier(comp_id: str, tier: str, user: dict) -> dict:

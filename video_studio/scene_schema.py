@@ -30,6 +30,7 @@ SceneType = Literal[
     "cinematic_caption",
     "broll_scene",
     "image_overlay",
+    "shape_overlay",
     "transition",
     "audio_sfx",
     "subtitle",
@@ -72,8 +73,28 @@ class StyleOverrides(BaseModel):
     bg_color: str | None = None
     accent_color: str | None = None
     font_size: int | None = Field(default=None, ge=12, le=240)
+    font_family: Literal["sans", "serif", "mono"] | None = None
+    font_weight: Literal["regular", "bold"] | None = None
+    text_align: Literal["left", "center", "right"] | None = None
+    outline_color: str | None = None
+    outline_width: int | None = Field(default=None, ge=0, le=24)
     border_radius: int | None = Field(default=None, ge=0, le=120)
+    image_fit: Literal["contain", "cover", "stretch"] | None = None
+    shape_kind: Literal["rect", "pill", "circle", "line", "frame"] | None = None
     pip_side: Literal["left", "right", "none"] = "right"
+
+
+class MediaAsset(BaseModel):
+    id: str = Field(default_factory=lambda: f"med_{uuid.uuid4().hex[:8]}")
+    kind: Literal["video", "image", "audio", "broll"] = "image"
+    name: str = ""
+    url: str = ""
+    local_path: str | None = None
+    duration_sec: float = 0.0
+    width: int = 0
+    height: int = 0
+    size_bytes: int = 0
+    peaks: list[float] = Field(default_factory=list)
 
 
 class TransitionConfig(BaseModel):
@@ -158,6 +179,7 @@ class SubtitleCue(BaseModel):
     start: float = Field(ge=0.0)
     end: float = Field(gt=0.0)
     text: str
+    enabled: bool = True
     words: list[dict[str, Any]] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -182,6 +204,9 @@ class Composition(BaseModel):
     tracks: list[TimelineTrack] = Field(default_factory=list)
     scenes: list[SceneItem] = Field(default_factory=list)
     subtitles: list[SubtitleCue] = Field(default_factory=list)
+    source_media_id: str | None = None
+    media_assets: list[MediaAsset] = Field(default_factory=list)
+    export_settings: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -207,11 +232,12 @@ class Composition(BaseModel):
 
 def default_tracks() -> list[TimelineTrack]:
     return [
-        TimelineTrack(id="trk_video", name="Main Video", kind="video", order=0),
-        TimelineTrack(id="trk_graphics", name="Motion Graphics", kind="graphics", order=1),
-        TimelineTrack(id="trk_text", name="Callouts & Titles", kind="text", order=2),
-        TimelineTrack(id="trk_subtitles", name="Subtitles", kind="subtitles", order=3),
-        TimelineTrack(id="trk_audio", name="Audio & SFX", kind="audio", order=4),
+        TimelineTrack(id="trk_video", name="Video", kind="video", order=0),
+        TimelineTrack(id="trk_images", name="Images", kind="image", order=1),
+        TimelineTrack(id="trk_graphics", name="Graphics", kind="graphics", order=2),
+        TimelineTrack(id="trk_text", name="Text", kind="text", order=3),
+        TimelineTrack(id="trk_subtitles", name="Captions", kind="subtitles", order=4),
+        TimelineTrack(id="trk_audio", name="Audio / SFX", kind="audio", order=5),
     ]
 
 

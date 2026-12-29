@@ -3,261 +3,366 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Timeline Editor — Video Studio</title>
+  <title>Creator Editor — Video Studio</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
-<body>
-  <div class="page-shell editor-shell">
-    <header class="topbar">
-      <div class="nav-left">
-        <a href="/" class="brand brand-link">
+<body class="cf-body">
+  <div class="cf-shell">
+    <!-- Compact Pro Studio Topbar -->
+    <header class="cf-topbar">
+      <div class="cf-top-left">
+        <a href="/" class="cf-brand">
           <span class="brand-dot" aria-hidden="true"></span>
-          <span class="brand-name">Video Studio</span>
+          <span>Video Studio</span>
         </a>
-        <nav class="nav-tabs" aria-label="Primary">
-          <a href="/" class="nav-tab">Studio</a>
-          <a href="/editor" class="nav-tab is-active">Editor</a>
-          <a href="/dashboard" class="nav-tab">Analytics</a>
+        <nav class="cf-nav" aria-label="Primary">
+          <a href="/">Studio</a>
+          <a href="/editor" class="is-active">Editor</a>
+          <a href="/dashboard">Analytics</a>
         </nav>
+        <div class="cf-project-pick">
+          <select id="compSelect" aria-label="Select project"></select>
+          <button id="newCompBtn" type="button" class="cf-btn">+ New</button>
+          <input id="compTitleInput" type="text" placeholder="Project title" maxlength="100" aria-label="Project title" />
+          <select id="aspectSelect" aria-label="Aspect ratio" title="Canvas aspect ratio">
+            <option value="16:9">16:9</option>
+            <option value="9:16">9:16</option>
+            <option value="1:1">1:1</option>
+          </select>
+        </div>
       </div>
-      <div class="topbar-meta">
-        <span id="saveStateBadge" class="status-pill status-ok">0 AI credits to edit</span>
-        <span id="cacheBadge" class="status-pill status-neutral">Cache: --</span>
-        <button id="undoBtn" type="button" class="ghost-btn" title="Undo (Ctrl/Cmd+Z)" disabled>Undo</button>
-        <button id="redoBtn" type="button" class="ghost-btn" title="Redo (Ctrl/Cmd+Shift+Z)" disabled>Redo</button>
-        <button id="previewBtn" type="button" class="ghost-btn">Fast Preview</button>
-        <button id="exportBtn" type="button" class="primary-btn editor-export-btn">Export MP4</button>
+      <div class="cf-top-right">
+        <span id="saveStateBadge" class="cf-pill is-ok">0 AI credits</span>
+        <span id="cacheBadge" class="cf-pill">Cache: --</span>
+        <select id="rendererSelect" aria-label="Render engine" title="Render backend">
+          <option value="pillow">Pillow CPU</option>
+          <option value="hyperframes">HyperFrames</option>
+        </select>
+        <button id="undoBtn" type="button" class="cf-btn" title="Undo (Cmd/Ctrl+Z)" disabled>Undo</button>
+        <button id="redoBtn" type="button" class="cf-btn" title="Redo (Cmd/Ctrl+Shift+Z)" disabled>Redo</button>
+        <button id="previewBtn" type="button" class="cf-btn">Preview</button>
+        <button id="exportBtn" type="button" class="cf-btn cf-btn-primary">Export MP4</button>
+        <button id="deleteCompBtn" type="button" class="cf-btn cf-btn-danger" title="Delete project">Del</button>
       </div>
     </header>
 
-    <!-- Composition Picker Bar -->
-    <section class="card editor-toolbar" aria-label="Composition controls">
-      <div class="editor-toolbar-left">
-        <select id="compSelect" aria-label="Select composition"></select>
-        <button id="newCompBtn" type="button" class="ghost-btn">+ New</button>
-        <input id="compTitleInput" type="text" placeholder="Composition title" maxlength="100" />
-      </div>
-      <div class="editor-toolbar-right">
-        <label class="inline-label" for="rendererSelect">Engine</label>
-        <select id="rendererSelect">
-          <option value="pillow">Pillow (CPU)</option>
-          <option value="hyperframes">HyperFrames</option>
-        </select>
-        <label class="inline-label" for="themeBgInput">BG</label>
-        <input id="themeBgInput" type="color" value="#F3F4F7" title="Canvas background color" />
-        <label class="inline-label" for="themeAccentInput">Accent</label>
-        <input id="themeAccentInput" type="color" value="#FF5500" title="Theme accent color" />
-        <button id="toggleTemplatesBtn" type="button" class="ghost-btn">Templates (60)</button>
-        <button id="deleteCompBtn" type="button" class="ghost-btn danger">Delete</button>
-      </div>
-    </section>
+    <!-- 3-Pane Creator Workspace: Left Panel | Center Stage | Right Inspector -->
+    <main class="cf-workspace">
+      <!-- LEFT: Assets, Transcript, Elements, Templates, AI Assist -->
+      <aside class="cf-left" aria-label="Media and creative tools">
+        <div class="cf-tabs" role="tablist">
+          <button type="button" class="cf-tab is-active" data-tab="media">Media</button>
+          <button type="button" class="cf-tab" data-tab="transcript">Transcript</button>
+          <button type="button" class="cf-tab" data-tab="elements">Elements</button>
+          <button type="button" class="cf-tab" data-tab="templates">Templates</button>
+          <button type="button" class="cf-tab" data-tab="ai">AI</button>
+        </div>
 
-    <!-- Reusable 60-Template Library Drawer -->
-    <section id="templateDrawer" class="card template-drawer" hidden aria-label="Motion Template Library">
-      <div class="template-drawer-head">
-        <div>
-          <h2 style="margin:0;font-size:1rem;">Motion Template Library</h2>
-          <p class="subtitle">Click any template to insert it at the playhead (<span id="tplCountLabel">60</span> JSON templates · 0 AI calls).</p>
-        </div>
-        <div class="template-filters">
-          <select id="tplCategorySelect" aria-label="Filter templates by category">
-            <option value="all">All Categories</option>
-          </select>
-          <input id="tplSearchInput" type="search" placeholder="Search templates..." />
-          <button id="closeTemplatesBtn" type="button" class="ghost-btn">Close</button>
-        </div>
-      </div>
-      <div id="templateGrid" class="template-grid"></div>
-    </section>
-
-    <!-- Stage + Inspector -->
-    <main class="editor-workspace">
-      <section class="card editor-stage-card">
-        <div class="stage-head">
-          <span id="stageMeta" class="subtitle">Select a scene or click Fast Preview to render only changed scenes.</span>
-          <a id="downloadExportLink" class="ghost-btn" hidden download>Download MP4</a>
-        </div>
-        <div class="stage-canvas-wrap">
-          <video id="previewVideo" controls playsinline hidden></video>
-          <img id="sceneThumbPreview" alt="Selected scene preview" hidden />
-          <div id="stagePlaceholder" class="stage-placeholder">
-            <p>Load or create a composition to preview scenes with zero AI calls.</p>
+        <!-- TAB: MEDIA -->
+        <div id="tab-media" class="cf-tab-pane is-active">
+          <label class="cf-upload-zone" for="mediaUploadInput">
+            <input id="mediaUploadInput" type="file" accept="video/*,image/png,image/jpeg,image/webp,audio/*" hidden />
+            <strong>+ Upload Video / Image / Audio</strong>
+            <span>MP4, MOV, WebM, PNG, JPG, WebP, MP3, WAV</span>
+          </label>
+          <div id="mediaUploadStatus" class="cf-hint" hidden></div>
+          <div id="mediaList" class="cf-media-list">
+            <div class="cf-empty">Upload raw footage or photos to drag onto the timeline.</div>
+          </div>
+          <div class="cf-section-label">Theme Colors</div>
+          <div class="cf-color-row">
+            <label>Canvas <input id="themeBgInput" type="color" value="#F3F4F7" /></label>
+            <label>Accent <input id="themeAccentInput" type="color" value="#FF5500" /></label>
           </div>
         </div>
-        <!-- Transport / Playhead Controls -->
-        <div class="transport-bar" aria-label="Playback and playhead controls">
-          <div class="transport-group">
-            <button id="stepBackBtn" type="button" class="ghost-btn" title="Previous frame (Left Arrow)">-1f</button>
-            <button id="playPauseBtn" type="button" class="ghost-btn" title="Play / Pause (Space)">Play</button>
-            <button id="stepFwdBtn" type="button" class="ghost-btn" title="Next frame (Right Arrow)">+1f</button>
-            <span id="timecodeDisplay" class="timecode-pill">00:00.00 · f0</span>
+
+        <!-- TAB: TRANSCRIPT (Clipfields-style!) -->
+        <div id="tab-transcript" class="cf-tab-pane">
+          <div class="cf-pane-actions">
+            <button id="transcribeBtn" type="button" class="cf-btn cf-btn-primary">Transcribe (Whisper · $0)</button>
+            <button id="captionFromSelBtn" type="button" class="cf-btn" disabled>+ Caption from Selected</button>
           </div>
-          <div class="transport-group">
-            <label class="switch-label snap-toggle" title="Snap clips to 0.5s grid, playhead & edges">
-              <input id="snapToggle" type="checkbox" checked />
-              <span>Snap</span>
-            </label>
-            <button id="splitAtPlayheadBtn" type="button" class="ghost-btn" title="Split selected scene at playhead (S)">Split</button>
-            <label class="inline-label" for="zoomRange">Zoom</label>
-            <button id="zoomOutBtn" type="button" class="ghost-btn zoom-btn" title="Zoom out">-</button>
-            <input id="zoomRange" type="range" min="24" max="160" step="4" value="60" aria-label="Timeline zoom" />
-            <button id="zoomInBtn" type="button" class="ghost-btn zoom-btn" title="Zoom in">+</button>
+          <p class="cf-hint">Click any line to seek preview. Toggle <strong>Cut/Restore</strong> without losing sync. Check lines to convert into on-screen captions.</p>
+          <div id="transcriptList" class="cf-transcript-list">
+            <div class="cf-empty">Upload a video in <strong>Media</strong>, then click <strong>Transcribe</strong>.</div>
           </div>
         </div>
-        <div id="renderStatsBar" class="render-stats-bar" hidden></div>
-      </section>
 
-      <aside class="card editor-inspector" aria-label="Inspector">
-        <div class="inspector-head">
-          <h2 id="inspectorTitle">Inspector</h2>
-          <span id="inspectorSub" class="subtitle">Select a timeline item</span>
+        <!-- TAB: ELEMENTS -->
+        <div id="tab-elements" class="cf-tab-pane">
+          <div class="cf-section-label">Insert at Playhead</div>
+          <div class="cf-elem-grid">
+            <button type="button" class="cf-elem-btn" data-add="subtitle">Caption Cue</button>
+            <button type="button" class="cf-elem-btn" data-add="kinetic_title">Kinetic Title</button>
+            <button type="button" class="cf-elem-btn" data-add="lower_third">Lower Third</button>
+            <button type="button" class="cf-elem-btn" data-add="callout_card">Callout Card</button>
+            <button type="button" class="cf-elem-btn" data-add="metric_pulse">Metric / Stat</button>
+            <button type="button" class="cf-elem-btn" data-add="infographic_bar">Bar Chart</button>
+            <button type="button" class="cf-elem-btn" data-add="checklist_card">Checklist</button>
+            <button type="button" class="cf-elem-btn" data-add="product_reveal">Product Card</button>
+            <button type="button" class="cf-elem-btn" data-add="cinematic_caption">Big Caption</button>
+            <button type="button" class="cf-elem-btn" data-add="shape_rect">Shape: Rect</button>
+            <button type="button" class="cf-elem-btn" data-add="shape_pill">Shape: Pill</button>
+            <button type="button" class="cf-elem-btn" data-add="shape_circle">Shape: Circle</button>
+            <button type="button" class="cf-elem-btn" data-add="shape_line">Accent Line</button>
+            <button type="button" class="cf-elem-btn" data-add="shape_frame">Border Frame</button>
+            <button type="button" class="cf-elem-btn" data-add="transition">Transition</button>
+          </div>
+          <div class="cf-section-label" style="margin-top:12px;">Stock B-Roll Library</div>
+          <div id="brollList" class="cf-broll-list">
+            <div class="cf-empty">Loading B-roll clips...</div>
+          </div>
         </div>
-        <div id="inspectorEmpty" class="empty-state">Click any clip, graphic, or subtitle on the timeline below to edit text, timing, position, scale, color, and animation. Shortcuts: Space, ←/→, Cmd/Ctrl+Z, Cmd/Ctrl+D, S, Del.</div>
 
-        <!-- Scene Inspector -->
-        <form id="sceneInspector" class="inspector-form" hidden>
-          <div class="control">
-            <label for="scType">Scene Type</label>
-            <select id="scType">
-              <option value="kinetic_title">Kinetic Title</option>
-              <option value="callout_card">Callout Card</option>
-              <option value="metric_pulse">Metric Pulse</option>
-              <option value="checklist_card">Checklist Card</option>
-              <option value="product_reveal">Product Reveal</option>
-              <option value="infographic_bar">Infographic Bars</option>
-              <option value="cinematic_caption">Cinematic Caption</option>
-              <option value="lower_third">Lower Third</option>
+        <!-- TAB: TEMPLATES (60 JSON Templates) -->
+        <div id="tab-templates" class="cf-tab-pane">
+          <div class="cf-pane-actions">
+            <select id="tplCategorySelect" aria-label="Filter category">
+              <option value="all">All Categories</option>
+            </select>
+            <input id="tplSearchInput" type="search" placeholder="Search 60 templates..." />
+          </div>
+          <div id="templateGrid" class="cf-tpl-list"></div>
+        </div>
+
+        <!-- TAB: OPTIONAL AI ASSIST -->
+        <div id="tab-ai" class="cf-tab-pane">
+          <p class="cf-hint">Optional &amp; assistive only. Normal editing, trimming, styling, and previewing <strong>never</strong> call AI.</p>
+          <div class="cf-field">
+            <label for="aiProviderSelect">Provider</label>
+            <select id="aiProviderSelect">
+              <option value="local">Local Rules ($0 credits)</option>
+              <option value="gemini">Gemini Flash (BYOK)</option>
+              <option value="openai">OpenAI GPT-4o-mini (BYOK)</option>
+              <option value="ollama">Ollama Local ($0)</option>
             </select>
           </div>
-          <div class="control">
-            <label for="scHeadline">Headline / Text</label>
-            <input id="scHeadline" type="text" maxlength="200" />
+          <div id="aiKeyWrap" class="cf-field" hidden>
+            <label for="aiKeyInput">API Key (session only)</label>
+            <input id="aiKeyInput" type="password" placeholder="Paste API key" autocomplete="off" />
           </div>
-          <div class="control">
-            <label for="scSubtext">Subtext (optional)</label>
-            <input id="scSubtext" type="text" maxlength="220" />
+          <div class="cf-field">
+            <label for="aiPromptInput">Creative Direction (optional)</label>
+            <textarea id="aiPromptInput" rows="2" placeholder="e.g. Emphasize key stats, crisp 2-word titles"></textarea>
           </div>
-          <div class="control">
-            <label for="scMetric">Metric Value (e.g. 3 Checks, 70%)</label>
-            <input id="scMetric" type="text" maxlength="48" />
+          <div class="cf-elem-grid">
+            <button type="button" class="cf-btn cf-btn-primary ai-act-btn" data-action="first_draft">First-Draft Edit</button>
+            <button type="button" class="cf-btn ai-act-btn" data-action="captions">Suggest Captions</button>
+            <button type="button" class="cf-btn ai-act-btn" data-action="emphasis">Suggest Emphasis</button>
+            <button type="button" class="cf-btn ai-act-btn" data-action="broll">Suggest B-Roll</button>
           </div>
-          <div class="control">
-            <label for="scItems">Checklist Items (one per line)</label>
-            <textarea id="scItems" rows="3" placeholder="Step 1&#10;Step 2&#10;Step 3"></textarea>
+          <div id="aiStatus" class="cf-hint" hidden></div>
+          <div class="cf-pane-actions" id="aiApplyAllWrap" hidden>
+            <button id="aiApplyAllBtn" type="button" class="cf-btn cf-btn-primary">Apply All Suggestions</button>
           </div>
-          <div class="inspector-grid-2">
-            <div class="control">
-              <label for="scStart">Start (s)</label>
-              <input id="scStart" type="number" step="0.033" min="0" />
-            </div>
-            <div class="control">
-              <label for="scEnd">End (s)</label>
-              <input id="scEnd" type="number" step="0.033" min="0.5" />
-            </div>
-            <div class="control">
-              <label for="scX">Pos X (0–1)</label>
-              <input id="scX" type="number" step="0.02" min="0" max="1" />
-            </div>
-            <div class="control">
-              <label for="scY">Pos Y (0–1)</label>
-              <input id="scY" type="number" step="0.02" min="0" max="1" />
-            </div>
-            <div class="control">
-              <label for="scScale">Scale</label>
-              <input id="scScale" type="number" step="0.05" min="0.4" max="2.5" />
-            </div>
-            <div class="control">
-              <label for="scOpacity">Opacity</label>
-              <input id="scOpacity" type="number" step="0.05" min="0" max="1" />
-            </div>
+          <div id="aiSuggestionsList" class="cf-tpl-list"></div>
+        </div>
+      </aside>
+
+      <!-- CENTER: Live Interactive Preview Stage -->
+      <section class="cf-stage-pane" aria-label="Video preview">
+        <div class="cf-stage-head">
+          <div class="cf-mode-switch">
+            <button id="modeLiveBtn" type="button" class="cf-chip is-active">Live Stage</button>
+            <button id="modeRenderedBtn" type="button" class="cf-chip">Rendered MP4</button>
           </div>
-          <div class="inspector-grid-2">
-            <div class="control">
-              <label for="scEnter">Enter Animation</label>
-              <select id="scEnter">
-                <option value="slide_up">Slide Up</option>
-                <option value="fade">Fade</option>
-                <option value="slide_left">Slide Left</option>
-                <option value="scale_pop">Scale Pop</option>
-                <option value="morph_pip">Morph PiP</option>
-                <option value="none">None</option>
-              </select>
-            </div>
-            <div class="control">
-              <label for="scEasing">Easing</label>
-              <select id="scEasing">
-                <option value="ease_out_expo">Ease Out Expo</option>
-                <option value="ease_out_cubic">Ease Out Cubic</option>
-                <option value="ease_in_out_cubic">Ease In-Out</option>
-                <option value="spring">Spring</option>
-                <option value="linear">Linear</option>
-              </select>
+          <span id="stageMeta" class="cf-hint">0 AI credits · Instant live preview</span>
+          <a id="downloadExportLink" class="cf-btn" hidden download>Download MP4</a>
+        </div>
+
+        <div class="cf-stage-outer">
+          <div id="stageFrame" class="cf-stage-frame ratio-16-9">
+            <video id="sourceVideo" playsinline preload="metadata" hidden></video>
+            <div id="liveOverlayLayer" class="cf-overlay-layer"></div>
+            <video id="previewVideo" controls playsinline hidden></video>
+            <img id="sceneThumbPreview" alt="Cached scene preview" hidden />
+            <div id="stagePlaceholder" class="cf-stage-empty">
+              <strong>Upload raw footage or insert a template</strong>
+              <span>Every manual edit updates this live preview immediately with zero AI calls.</span>
             </div>
           </div>
-          <div class="inspector-colors">
+        </div>
+
+        <!-- Transport Bar -->
+        <div class="cf-transport">
+          <div class="cf-transport-group">
+            <button id="stepBackBtn" type="button" class="cf-btn" title="Previous frame (←)">-1f</button>
+            <button id="playPauseBtn" type="button" class="cf-btn cf-btn-primary" title="Play / Pause (Space)">Play</button>
+            <button id="stepFwdBtn" type="button" class="cf-btn" title="Next frame (→)">+1f</button>
+            <span id="timecodeDisplay" class="cf-timecode">00:00.00 · f0</span>
+          </div>
+          <div class="cf-transport-group">
+            <label class="cf-check"><input id="snapToggle" type="checkbox" checked /> Snap</label>
+            <button id="splitAtPlayheadBtn" type="button" class="cf-btn" title="Split selected clip at playhead (S)">Split</button>
+            <button id="zoomOutBtn" type="button" class="cf-btn" title="Zoom out">-</button>
+            <input id="zoomRange" type="range" min="24" max="160" step="4" value="60" aria-label="Timeline zoom" />
+            <button id="zoomInBtn" type="button" class="cf-btn" title="Zoom in">+</button>
+          </div>
+        </div>
+        <div id="renderStatsBar" class="cf-render-bar" hidden></div>
+      </section>
+
+      <!-- RIGHT: Contextual Properties Inspector -->
+      <aside class="cf-right" aria-label="Properties inspector">
+        <div class="cf-insp-head">
+          <strong id="inspectorTitle">Inspector</strong>
+          <span id="inspectorSub" class="cf-hint">Select any element</span>
+        </div>
+
+        <div id="inspectorEmpty" class="cf-empty">
+          Click a clip, image, shape, text graphic, or caption on the timeline. Hold <strong>Shift</strong> to multi-select.
+          <div class="cf-shortcuts">
+            <span><code>Space</code> Play</span><span><code>←/→</code> Frame</span>
+            <span><code>S</code> Split</span><span><code>⌘Z</code> Undo</span>
+            <span><code>⌘D</code> Dup</span><span><code>Del</code> Remove</span>
+          </div>
+        </div>
+
+        <!-- Multi-Selection Panel -->
+        <div id="multiInspector" class="cf-insp-form" hidden>
+          <p id="multiCountLabel" class="cf-hint"></p>
+          <div class="cf-elem-grid">
+            <button id="multiShiftBackBtn" type="button" class="cf-btn">Shift -0.5s</button>
+            <button id="multiShiftFwdBtn" type="button" class="cf-btn">Shift +0.5s</button>
+            <button id="multiDupBtn" type="button" class="cf-btn">Duplicate All</button>
+            <button id="multiDelBtn" type="button" class="cf-btn cf-btn-danger">Delete All</button>
+          </div>
+        </div>
+
+        <!-- Scene Inspector -->
+        <form id="sceneInspector" class="cf-insp-form" hidden>
+          <div class="cf-field">
+            <label for="scType">Element Type</label>
+            <select id="scType">
+              <option value="kinetic_title">Kinetic Title</option>
+              <option value="lower_third">Lower Third</option>
+              <option value="callout_card">Callout Card</option>
+              <option value="metric_pulse">Metric / Stat</option>
+              <option value="infographic_bar">Bar Chart</option>
+              <option value="checklist_card">Checklist</option>
+              <option value="product_reveal">Product Card</option>
+              <option value="cinematic_caption">Big Caption</option>
+              <option value="image_overlay">Image Overlay</option>
+              <option value="shape_overlay">Shape Overlay</option>
+              <option value="broll_scene">B-Roll Cutaway</option>
+              <option value="transition">Transition</option>
+            </select>
+          </div>
+
+          <div id="grpTextContent" class="cf-insp-group">
+            <div class="cf-field"><label for="scHeadline">Text / Headline</label><input id="scHeadline" type="text" maxlength="200" /></div>
+            <div class="cf-field"><label for="scSubtext">Subtext</label><input id="scSubtext" type="text" maxlength="220" /></div>
+            <div class="cf-field"><label for="scMetric">Metric Value</label><input id="scMetric" type="text" maxlength="48" /></div>
+            <div class="cf-field"><label for="scItems">Checklist Items (1 per line)</label><textarea id="scItems" rows="2"></textarea></div>
+            <div class="cf-grid-2">
+              <div class="cf-field">
+                <label for="scFontFamily">Font</label>
+                <select id="scFontFamily"><option value="sans">Sans</option><option value="serif">Serif</option><option value="mono">Mono</option></select>
+              </div>
+              <div class="cf-field">
+                <label for="scFontWeight">Weight</label>
+                <select id="scFontWeight"><option value="bold">Bold</option><option value="regular">Regular</option></select>
+              </div>
+              <div class="cf-field">
+                <label for="scFontSize">Size (px)</label>
+                <input id="scFontSize" type="number" min="16" max="180" step="2" placeholder="auto" />
+              </div>
+              <div class="cf-field">
+                <label for="scTextAlign">Align</label>
+                <select id="scTextAlign"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select>
+              </div>
+            </div>
+          </div>
+
+          <div id="grpImage" class="cf-insp-group" hidden>
+            <div class="cf-field">
+              <label for="scAssetSelect">Image / Asset</label>
+              <select id="scAssetSelect"></select>
+            </div>
+            <div class="cf-grid-2">
+              <div class="cf-field">
+                <label for="scImageFit">Fit</label>
+                <select id="scImageFit"><option value="contain">Contain</option><option value="cover">Cover</option><option value="stretch">Stretch</option></select>
+              </div>
+              <div class="cf-field">
+                <label for="scRadius">Radius</label>
+                <input id="scRadius" type="number" min="0" max="120" value="12" />
+              </div>
+            </div>
+          </div>
+
+          <div id="grpShape" class="cf-insp-group" hidden>
+            <div class="cf-grid-2">
+              <div class="cf-field">
+                <label for="scShapeKind">Shape</label>
+                <select id="scShapeKind"><option value="rect">Rectangle</option><option value="pill">Pill</option><option value="circle">Circle</option><option value="line">Line</option><option value="frame">Frame</option></select>
+              </div>
+              <div class="cf-field">
+                <label for="scOutlineW">Outline (px)</label>
+                <input id="scOutlineW" type="number" min="0" max="24" value="0" />
+              </div>
+            </div>
+          </div>
+
+          <div class="cf-section-label">Timing &amp; Transform</div>
+          <div class="cf-grid-2">
+            <div class="cf-field"><label for="scStart">Start (s)</label><input id="scStart" type="number" step="0.033" min="0" /></div>
+            <div class="cf-field"><label for="scEnd">End (s)</label><input id="scEnd" type="number" step="0.033" min="0.4" /></div>
+            <div class="cf-field"><label for="scX">Pos X</label><input id="scX" type="number" step="0.02" min="0" max="1" /></div>
+            <div class="cf-field"><label for="scY">Pos Y</label><input id="scY" type="number" step="0.02" min="0" max="1" /></div>
+            <div class="cf-field"><label for="scScale">Scale</label><input id="scScale" type="number" step="0.05" min="0.2" max="3" /></div>
+            <div class="cf-field"><label for="scOpacity">Opacity</label><input id="scOpacity" type="number" step="0.05" min="0" max="1" /></div>
+          </div>
+
+          <div class="cf-section-label">Colors &amp; Animation</div>
+          <div class="cf-color-row">
             <label>Text <input id="scColor" type="color" value="#11151C" /></label>
             <label>Accent <input id="scAccent" type="color" value="#FF5500" /></label>
             <label>BG <input id="scBg" type="color" value="#FFFFFF" /></label>
+            <label>Line <input id="scOutlineColor" type="color" value="#11151C" /></label>
           </div>
-          <label class="switch-label">
-            <input id="scEnabled" type="checkbox" checked />
-            <span>Scene enabled</span>
-          </label>
-          <div class="inspector-actions">
-            <button id="scMoveUpBtn" type="button" class="ghost-btn">Earlier</button>
-            <button id="scMoveDownBtn" type="button" class="ghost-btn">Later</button>
-            <button id="scDupBtn" type="button" class="ghost-btn" title="Duplicate (Cmd/Ctrl+D)">Duplicate</button>
-            <button id="scDelBtn" type="button" class="ghost-btn danger" title="Delete (Del)">Delete</button>
+          <div class="cf-grid-2">
+            <div class="cf-field">
+              <label for="scEnter">Enter</label>
+              <select id="scEnter"><option value="slide_up">Slide Up</option><option value="fade">Fade</option><option value="slide_left">Slide Left</option><option value="scale_pop">Scale Pop</option><option value="morph_pip">Morph PiP</option><option value="none">None</option></select>
+            </div>
+            <div class="cf-field">
+              <label for="scEasing">Easing</label>
+              <select id="scEasing"><option value="ease_out_expo">Expo</option><option value="ease_out_cubic">Cubic</option><option value="ease_in_out_cubic">In-Out</option><option value="spring">Spring</option><option value="linear">Linear</option></select>
+            </div>
+          </div>
+          <label class="cf-check"><input id="scEnabled" type="checkbox" checked /> Element visible</label>
+          <div class="cf-elem-grid">
+            <button id="scMoveUpBtn" type="button" class="cf-btn">-0.5s</button>
+            <button id="scMoveDownBtn" type="button" class="cf-btn">+0.5s</button>
+            <button id="scDupBtn" type="button" class="cf-btn">Duplicate</button>
+            <button id="scDelBtn" type="button" class="cf-btn cf-btn-danger">Delete</button>
           </div>
         </form>
 
         <!-- Subtitle Inspector -->
-        <form id="subInspector" class="inspector-form" hidden>
-          <div class="control">
-            <label for="subText">Subtitle Text</label>
-            <textarea id="subText" rows="3"></textarea>
+        <form id="subInspector" class="cf-insp-form" hidden>
+          <div class="cf-field"><label for="subText">Caption / Transcript Text</label><textarea id="subText" rows="3"></textarea></div>
+          <div class="cf-grid-2">
+            <div class="cf-field"><label for="subStart">Start (s)</label><input id="subStart" type="number" step="0.033" min="0" /></div>
+            <div class="cf-field"><label for="subEnd">End (s)</label><input id="subEnd" type="number" step="0.033" min="0.4" /></div>
           </div>
-          <div class="inspector-grid-2">
-            <div class="control">
-              <label for="subStart">Start (s)</label>
-              <input id="subStart" type="number" step="0.033" min="0" />
-            </div>
-            <div class="control">
-              <label for="subEnd">End (s)</label>
-              <input id="subEnd" type="number" step="0.033" min="0.4" />
-            </div>
-          </div>
-          <div class="inspector-actions">
-            <button id="subDelBtn" type="button" class="ghost-btn danger">Delete Subtitle</button>
+          <label class="cf-check"><input id="subEnabled" type="checkbox" checked /> Included in edit (uncheck to cut)</label>
+          <div class="cf-elem-grid">
+            <button id="subToOverlayBtn" type="button" class="cf-btn">+ To Text Track</button>
+            <button id="subDelBtn" type="button" class="cf-btn cf-btn-danger">Delete Cue</button>
           </div>
         </form>
       </aside>
     </main>
 
-    <!-- Multi-Track Timeline -->
-    <section class="card editor-timeline-card" aria-label="Multi-track timeline">
-      <div class="timeline-head">
-        <div class="timeline-add-group">
-          <select id="addSceneType">
-            <option value="kinetic_title">Kinetic Title</option>
-            <option value="callout_card">Callout Card</option>
-            <option value="metric_pulse">Metric Pulse</option>
-            <option value="checklist_card">Checklist Card</option>
-            <option value="product_reveal">Product Reveal</option>
-            <option value="infographic_bar">Infographic Bars</option>
-            <option value="cinematic_caption">Cinematic Caption</option>
-            <option value="lower_third">Lower Third</option>
-          </select>
-          <button id="addSceneBtn" type="button" class="ghost-btn">+ Add Scene</button>
-          <button id="addSubBtn" type="button" class="ghost-btn">+ Add Subtitle</button>
-        </div>
-        <span id="timelineHint" class="subtitle">Click ruler to move playhead &middot; Drag clip edges to trim &middot; Drag clips across tracks</span>
-      </div>
-      <div id="timelineScroll" class="timeline-scroll">
-        <div id="timelineSurface" class="timeline-surface">
-          <div id="timelinePlayhead" class="timeline-playhead" aria-hidden="true"></div>
-          <div id="timelineRuler" class="timeline-ruler"></div>
-          <div id="timelineTracks" class="timeline-tracks"></div>
+    <!-- Bottom Multi-Track Timeline -->
+    <section class="cf-timeline" aria-label="Multi-track timeline">
+      <div id="timelineScroll" class="cf-tl-scroll">
+        <div id="timelineSurface" class="cf-tl-surface">
+          <div id="timelinePlayhead" class="cf-playhead" aria-hidden="true"></div>
+          <div id="timelineRuler" class="cf-ruler"></div>
+          <div id="timelineTracks" class="cf-tracks"></div>
         </div>
       </div>
     </section>

@@ -20,6 +20,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from functools import lru_cache
@@ -598,10 +599,30 @@ def _sanitize_error(msg: str, api_key: str) -> str:
     return " ".join(clean.split())[:220]
 
 
+# Lightweight in-memory circuit breaker so retired (404) or overloaded (503/timeout)
+# Gemini models are skipped instead of repeatedly slowing down jobs.
+_GEMINI_MODEL_COOLDOWN: dict[str, float] = {}
+
+
+def _model_in_cooldown(model: str) -> bool:
+    until = _GEMINI_MODEL_COOLDOWN.get(model, 0.0)
+    return until > time.monotonic()
+
+
+def _cooldown_model(model: str, seconds: float) -> None:
+    _GEMINI_MODEL_COOLDOWN[model] = time.monotonic() + max(5.0, seconds)
+
+
 def _pick_gemini_models(api_key: str) -> list[str]:
-    """Return ordered active Gemini Flash candidates (including flash-lite fallback on 503/429 spikes)."""
+    """Return ordered active Gemini Flash candidates (skipping retired models & active cooldowns)."""
     env_model = os.environ.get("GEMINI_MODEL", "").strip()
-    retired = {"gemini-2.0-flash", "gemini-2.5-flash", "gemini-1.5-flash"}
+    retired = {
+        "gemini-2.0-flash",
+        "gemini-2.0-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-1.5-flash",
+    }
     candidates: list[str] = []
     if env_model:
         candidates.append(env_model)
@@ -611,35 +632,35 @@ def _pick_gemini_models(api_key: str) -> list[str]:
         "gemini-flash-lite-latest",
         "gemini-flash-latest",
     ):
-        if m not in candidates:
+        if m not in candidates and not _model_in_cooldown(m):
             candidates.append(m)
 
     # Also discover active Flash / Flash-Lite models from the key's catalog (handles future renames cleanly)
-    try:
-        req = urllib.request.Request(
-            "https://generativelanguage.googleapis.com/v1beta/models",
-            headers={"x-goog-api-key": api_key},
-        )
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        discovered = []
-        for item in data.get("models") or []:
-            methods = item.get("supportedGenerationMethods") or []
-            name = (item.get("name") or "").replace("models/", "")
-            if (
-                "generateContent" in methods
-                and "flash" in name.lower()
-                and "tts" not in name.lower()
-                and "image" not in name.lower()
-                and name not in retired
-            ):
-                discovered.append(name)
-        for dm in discovered:
-            if dm not in candidates:
-                candidates.append(dm)
-    except Exception:
-        pass
-    return candidates[:8]
+    if len(candidates) < 4:
+        try:
+            req = urllib.request.Request(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                headers={"x-goog-api-key": api_key},
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            for item in data.get("models") or []:
+                methods = item.get("supportedGenerationMethods") or []
+                name = (item.get("name") or "").replace("models/", "")
+                if (
+                    "generateContent" in methods
+                    and "flash" in name.lower()
+                    and "tts" not in name.lower()
+                    and "image" not in name.lower()
+                    and name not in retired
+                    and not _model_in_cooldown(name)
+                    and name not in candidates
+                ):
+                    candidates.append(name)
+        except Exception:
+            pass
+    # Keep total attempts bounded so a Google outage never eats your job timeout budget
+    return (candidates or [env_model or "gemini-3.5-flash-lite"])[:4]
 
 
 def _parse_json_lenient(raw_text: str) -> dict:
@@ -684,7 +705,7 @@ def _call_llm_json(prompt: str, provider: str, api_key: str) -> tuple[dict | Non
                 headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
             )
             try:
-                with urllib.request.urlopen(req, timeout=20) as resp:
+                with urllib.request.urlopen(req, timeout=35) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 raw = data["candidates"][0]["content"]["parts"][0]["text"]
                 usage = data.get("usageMetadata") or {}
@@ -699,14 +720,23 @@ def _call_llm_json(prompt: str, provider: str, api_key: str) -> tuple[dict | Non
                     detail = exc.reason or ""
                 last_err = _sanitize_error(f"HTTP {exc.code}: {detail}", api_key)
                 print(f"[audio_director] AI director (gemini/{model}) failed: {last_err}")
-                # Retry next model on 404 (model retired/not found) or 400 model mismatch; stop on 401/403 bad key
                 if exc.code in (401, 403):
                     return (None, 0, "", last_err)
+                if exc.code == 404:
+                    _cooldown_model(model, 86400.0)  # Retired model — skip for 24h
+                elif exc.code in (429, 500, 502, 503, 504):
+                    _cooldown_model(model, 90.0)  # High-demand spike — skip for 90s
                 continue
             except Exception as exc:
                 last_err = _sanitize_error(f"{type(exc).__name__}: {exc}", api_key)
                 print(f"[audio_director] AI director (gemini/{model}) failed: {last_err}")
+                _cooldown_model(model, 90.0)
                 continue
+        # Automatic cross-provider failover if server has OPENAI_API_KEY configured
+        backup_openai = os.environ.get("OPENAI_API_KEY", "").strip()
+        if backup_openai:
+            print("[audio_director] Gemini unavailable — failing over to OpenAI backup key.", flush=True)
+            return _call_llm_json(prompt, "openai", backup_openai)
         return (None, 0, "", last_err or "No working Gemini Flash model found")
 
     if provider == "openai":

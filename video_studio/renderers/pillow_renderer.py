@@ -263,10 +263,11 @@ class PillowRenderer(RendererBackend):
         width: int,
         height: int,
         t_norm: float,
+        base_override: Image.Image | None = None,
     ) -> Image.Image:
         t_norm = max(0.0, min(1.0, float(t_norm)))
         tid = _ensure_theme_registered(theme)
-        grid_bg = build_grid_canvas(width, height, tid)
+        grid_bg = base_override if base_override is not None else build_grid_canvas(width, height, tid)
         theme_dict = build_theme_dict_from_custom(
             {
                 "name": theme.name,
@@ -294,11 +295,68 @@ class PillowRenderer(RendererBackend):
         if scene.type == "cinematic_caption":
             return _render_cinematic_caption(grid_bg, theme_dict, scene, t_norm)
 
+        if scene.type == "shape_overlay":
+            base = grid_bg.convert("RGBA").copy()
+            layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+            d = ImageDraw.Draw(layer)
+            fill_col = hex_rgb(scene.style.bg_color or scene.style.accent_color or theme.accent_color)
+            out_col = hex_rgb(scene.style.outline_color or theme.ink_color) if (scene.style.outline_width or 0) > 0 else None
+            ow = max(0, int(scene.style.outline_width or 0))
+            op = max(0, min(255, int(round(scene.transform.opacity * 255))))
+            sc = max(0.15, min(3.0, float(scene.transform.scale)))
+            cx = int(width * scene.transform.x)
+            cy = int(height * scene.transform.y)
+            skind = scene.style.shape_kind or "rect"
+            if skind == "circle":
+                r = max(12, int(min(width, height) * 0.16 * sc))
+                d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill_col + (op,), outline=(out_col + (op,)) if out_col else None, width=ow)
+            elif skind == "line":
+                lw = max(24, int(width * 0.42 * sc))
+                lh = max(4, int(10 * sc))
+                d.rounded_rectangle((cx - lw // 2, cy - lh // 2, cx + lw // 2, cy + lh // 2), radius=lh // 2, fill=fill_col + (op,))
+            elif skind == "frame":
+                fw = max(60, int(width * 0.60 * sc))
+                fh = max(60, int(height * 0.48 * sc))
+                rad = scene.style.border_radius if scene.style.border_radius is not None else 20
+                d.rounded_rectangle((cx - fw // 2, cy - fh // 2, cx + fw // 2, cy + fh // 2), radius=rad, fill=None, outline=fill_col + (op,), width=max(4, ow or 8))
+            elif skind == "pill":
+                pw = max(60, int(width * 0.36 * sc))
+                ph = max(28, int(height * 0.11 * sc))
+                d.rounded_rectangle((cx - pw // 2, cy - ph // 2, cx + pw // 2, cy + ph // 2), radius=ph // 2, fill=fill_col + (op,), outline=(out_col + (op,)) if out_col else None, width=ow)
+            else:
+                rw = max(40, int(width * 0.42 * sc))
+                rh = max(40, int(height * 0.28 * sc))
+                rad = scene.style.border_radius if scene.style.border_radius is not None else 18
+                d.rounded_rectangle((cx - rw // 2, cy - rh // 2, cx + rw // 2, cy + rh // 2), radius=rad, fill=fill_col + (op,), outline=(out_col + (op,)) if out_col else None, width=ow)
+            base.alpha_composite(layer)
+            return base
+
         if scene.type == "image_overlay" and scene.asset_path and Path(scene.asset_path).is_file():
             base = grid_bg.convert("RGBA").copy()
             try:
                 img = Image.open(scene.asset_path).convert("RGBA")
-                img.thumbnail((int(width * 0.72 * scene.transform.scale), int(height * 0.72 * scene.transform.scale)))
+                box_w = max(32, int(width * 0.72 * max(0.15, min(2.5, scene.transform.scale))))
+                box_h = max(32, int(height * 0.72 * max(0.15, min(2.5, scene.transform.scale))))
+                fit = scene.style.image_fit or "contain"
+                if fit == "stretch":
+                    img = img.resize((box_w, box_h), Image.Resampling.LANCZOS)
+                elif fit == "cover":
+                    ratio = max(box_w / max(1, img.width), box_h / max(1, img.height))
+                    nw, nh = max(box_w, int(round(img.width * ratio))), max(box_h, int(round(img.height * ratio)))
+                    img = img.resize((nw, nh), Image.Resampling.LANCZOS)
+                    left = (nw - box_w) // 2
+                    top = (nh - box_h) // 2
+                    img = img.crop((left, top, left + box_w, top + box_h))
+                else:
+                    img.thumbnail((box_w, box_h), Image.Resampling.LANCZOS)
+                if scene.transform.opacity < 0.99:
+                    alpha_ch = img.getchannel("A").point(lambda a: int(a * max(0.0, min(1.0, scene.transform.opacity))))
+                    img.putalpha(alpha_ch)
+                if scene.style.border_radius and scene.style.border_radius > 0:
+                    rmask = Image.new("L", img.size, 0)
+                    ImageDraw.Draw(rmask).rounded_rectangle((0, 0, img.width, img.height), radius=int(scene.style.border_radius), fill=255)
+                    cur_a = img.getchannel("A")
+                    img.putalpha(Image.fromarray(np.minimum(np.asarray(cur_a), np.asarray(rmask))))
                 ix = int(width * scene.transform.x) - img.width // 2
                 iy = int(height * scene.transform.y) - img.height // 2
                 base.alpha_composite(img, (ix, iy))
