@@ -19,10 +19,33 @@ MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-2.0-flash": (0.10, 0.40),
     "gemini-1.5-flash": (0.075, 0.30),
     "gemini-flash-latest": (0.30, 2.50),
-    # OpenAI lightweight models
+    # OpenAI lightweight & standard models
     "gpt-4o-mini": (0.15, 0.60),
     "gpt-4.1-mini": (0.40, 1.60),
     "gpt-4.1-nano": (0.10, 0.40),
+    "gpt-4o": (2.50, 10.00),
+    # Anthropic Claude family
+    "claude-haiku-4-5": (1.00, 5.00),
+    "claude-3-5-haiku": (0.80, 4.00),
+    "claude-sonnet-4-5": (3.00, 15.00),
+    "claude-3-5-sonnet": (3.00, 15.00),
+    "claude-3-7-sonnet": (3.00, 15.00),
+    # Groq (fast open-weight inference)
+    "llama-3.3-70b": (0.59, 0.79),
+    "llama-3.1-8b": (0.05, 0.08),
+    "llama-4-scout": (0.11, 0.34),
+    "qwen-qwq": (0.29, 0.39),
+    # DeepSeek
+    "deepseek-chat": (0.27, 1.10),
+    "deepseek-reasoner": (0.55, 2.19),
+    # Mistral AI
+    "mistral-small": (0.10, 0.30),
+    "mistral-medium": (0.40, 2.00),
+    "mistral-large": (2.00, 6.00),
+    # xAI Grok
+    "grok-3-mini": (0.30, 0.50),
+    "grok-3": (3.00, 15.00),
+    "grok-2": (2.00, 10.00),
 }
 
 
@@ -47,8 +70,20 @@ def estimate_cost_usd(
     else:
         if "lite" in mod or "nano" in mod:
             rate_in, rate_out = (0.10, 0.40)
+        elif "haiku" in mod:
+            rate_in, rate_out = (1.00, 5.00)
+        elif "sonnet" in mod or "claude" in mod:
+            rate_in, rate_out = (3.00, 15.00)
         elif "gemini" in mod:
             rate_in, rate_out = (0.30, 1.20)
+        elif "deepseek" in mod:
+            rate_in, rate_out = (0.27, 1.10)
+        elif "mistral" in mod:
+            rate_in, rate_out = (0.10, 0.30)
+        elif "grok" in mod:
+            rate_in, rate_out = (0.30, 0.50)
+        elif "llama" in mod:
+            rate_in, rate_out = (0.20, 0.50)
         elif "gpt-4o-mini" in mod:
             rate_in, rate_out = (0.15, 0.60)
 

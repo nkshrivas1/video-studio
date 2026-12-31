@@ -98,7 +98,13 @@ def list_ai_providers() -> dict[str, Any]:
     ol = ollama_status(timeout=0.7)
     return {
         "gemini": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
+        "claude": bool(os.environ.get("ANTHROPIC_API_KEY", "").strip()),
         "openai": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
+        "groq": bool(os.environ.get("GROQ_API_KEY", "").strip()),
+        "deepseek": bool(os.environ.get("DEEPSEEK_API_KEY", "").strip()),
+        "openrouter": bool(os.environ.get("OPENROUTER_API_KEY", "").strip()),
+        "mistral": bool(os.environ.get("MISTRAL_API_KEY", "").strip()),
+        "xai": bool(os.environ.get("XAI_API_KEY", "").strip()),
         "ollama": bool(ol.get("available")),
         "ollama_detail": ol,
     }

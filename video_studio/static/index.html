@@ -253,16 +253,29 @@
               <div class="control">
                 <label for="aiProviderSelect">AI Transcript Director (retakes &amp; exact graphics)</label>
                 <select id="aiProviderSelect" name="ai_provider">
-                  <option value="off" selected>Local Rules (0 AI credits)</option>
-                  <option value="ollama">Ollama Local LLM ($0 cost)</option>
-                  <option value="gemini">Gemini Flash (transcript only, tiny cost)</option>
-                  <option value="openai">OpenAI GPT-4o-mini (transcript only, tiny cost)</option>
+                  <optgroup label="Free / Local ($0)">
+                    <option value="off" selected>Local Rules (0 AI credits)</option>
+                    <option value="ollama">Ollama Local LLM ($0 cost)</option>
+                  </optgroup>
+                  <optgroup label="Cloud AI Models (transcript only)">
+                    <option value="claude">Claude Haiku 4.5 (Anthropic)</option>
+                    <option value="gemini">Gemini Flash (Google)</option>
+                    <option value="openai">GPT-4o-mini (OpenAI)</option>
+                    <option value="groq">Groq Llama 3.3 70B (ultra-fast)</option>
+                    <option value="deepseek">DeepSeek Chat (low cost)</option>
+                    <option value="openrouter">OpenRouter (100+ models)</option>
+                    <option value="mistral">Mistral Small (Mistral AI)</option>
+                    <option value="xai">Grok 3 Mini (xAI)</option>
+                  </optgroup>
+                  <optgroup label="Automatic">
+                    <option value="auto">Auto (best configured server key)</option>
+                  </optgroup>
                 </select>
               </div>
               <div id="aiKeyControl" class="control" hidden>
                 <label for="aiApiKeyInput">API Key (session only, never saved to disk)</label>
                 <div class="key-input-row">
-                  <input id="aiApiKeyInput" type="password" placeholder="Paste Gemini or OpenAI API key" autocomplete="off" />
+                  <input id="aiApiKeyInput" type="password" placeholder="Paste API key for selected model" autocomplete="off" />
                   <button id="testAiKeyBtn" type="button" class="ghost-btn">Test Key</button>
                 </div>
                 <span id="aiKeyHint" class="control-hint">Only the short text transcript is sent (never video frames).</span>
@@ -441,6 +454,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=3" defer></script>
+  <script src="/static/app.js?v=4" defer></script>
 </body>
 </html>

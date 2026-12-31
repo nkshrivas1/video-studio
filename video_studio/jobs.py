@@ -1375,7 +1375,7 @@ class JobManager:
             tokens = int(r["ai_tokens_used"] or 0)
             cost = float(r["estimated_cost_usd"] or 0.0)
             prov = r["ai_provider"] or "local"
-            if tokens > 0 or prov in ("gemini", "openai"):
+            if tokens > 0 or prov in ("gemini", "claude", "openai", "groq", "deepseek", "openrouter", "mistral", "xai"):
                 ai_videos += 1
             else:
                 local_videos += 1

@@ -27,7 +27,7 @@ from fastapi.staticfiles import StaticFiles
 
 from jobs import JobManager, QueueLimitError
 from ai_providers import list_ai_providers
-from audio_director import available_server_ai_providers, test_ai_connection
+from audio_director import SUPPORTED_AI_PROVIDERS, available_server_ai_providers, test_ai_connection
 from composition_renderer import get_scene_thumbnail, render_composition
 from mailer import send_otp_email, smtp_config, test_smtp_connection
 from motion_graphics import extract_palette_from_image, list_broll_categories, list_themes, resolve_styles_dir
@@ -793,7 +793,7 @@ def create_job_from_s3(
         trim_silences=bool(trim_silences),
         enable_subtitles=bool(enable_subtitles),
         export_srt=bool(export_srt),
-        ai_provider=(ai_provider or "off").strip().lower() if (ai_provider or "off").strip().lower() in {"off", "gemini", "openai", "ollama", "auto"} else "off",
+        ai_provider=(ai_provider or "off").strip().lower() if (ai_provider or "off").strip().lower() in SUPPORTED_AI_PROVIDERS else "off",
         edit_prompt=(edit_prompt or "").strip()[:600],
         layout_style=layout_style if layout_style in {"pip_corner", "pip_bottom_orbit", "split_50_50", "full_cutaway"} else "pip_corner",
     )
@@ -931,7 +931,7 @@ async def create_job(
         trim_silences=bool(trim_silences),
         enable_subtitles=bool(enable_subtitles),
         export_srt=bool(export_srt),
-        ai_provider=(ai_provider or "off").strip().lower() if (ai_provider or "off").strip().lower() in {"off", "gemini", "openai", "ollama", "auto"} else "off",
+        ai_provider=(ai_provider or "off").strip().lower() if (ai_provider or "off").strip().lower() in SUPPORTED_AI_PROVIDERS else "off",
         edit_prompt=(edit_prompt or "").strip()[:600],
         layout_style=layout_style if layout_style in {"pip_corner", "pip_bottom_orbit", "split_50_50", "full_cutaway"} else "pip_corner",
     )

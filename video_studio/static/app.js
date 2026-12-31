@@ -164,9 +164,22 @@
     const prov = els.aiProviderSelect.value;
     if (prov === "off" || prov === "ollama") {
       els.aiKeyControl.hidden = true;
+    } else if (prov === "auto") {
+      els.aiKeyControl.hidden = true;
     } else {
       els.aiKeyControl.hidden = false;
       const serverHas = Boolean(state.serverAiProviders && state.serverAiProviders[prov]);
+      const keyHints = {
+        claude: "Paste Anthropic API key (sk-ant-...)",
+        gemini: "Paste Google AI Studio key (AIza...)",
+        openai: "Paste OpenAI API key (sk-...)",
+        groq: "Paste Groq API key (gsk_...)",
+        deepseek: "Paste DeepSeek API key (sk-...)",
+        openrouter: "Paste OpenRouter API key (sk-or-...)",
+        mistral: "Paste Mistral API key",
+        xai: "Paste xAI Grok API key (xai-...)",
+      };
+      if (els.aiApiKeyInput) els.aiApiKeyInput.placeholder = keyHints[prov] || "Paste API key";
       if (serverHas) {
         els.aiKeyHint.textContent = `Server ${prov.toUpperCase()} key detected — leave blank to use it.`;
       } else {

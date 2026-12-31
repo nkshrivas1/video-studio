@@ -552,19 +552,75 @@ def match_broll_strict(styles_dir: Path | None, text: str, explicit_category: st
     return None
 
 
+_PROVIDER_ENV_KEYS: dict[str, str] = {
+    "gemini": "GEMINI_API_KEY",
+    "claude": "ANTHROPIC_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "groq": "GROQ_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "mistral": "MISTRAL_API_KEY",
+    "xai": "XAI_API_KEY",
+}
+
+SUPPORTED_AI_PROVIDERS = set(_PROVIDER_ENV_KEYS.keys()) | {"ollama", "auto"}
+
+_OPENAI_COMPAT_SPECS: dict[str, dict[str, Any]] = {
+    "openai": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "model_env": "OPENAI_MODEL",
+        "default_model": "gpt-4o-mini",
+        "json_mode": True,
+    },
+    "groq": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "model_env": "GROQ_MODEL",
+        "default_model": "llama-3.3-70b-versatile",
+        "json_mode": True,
+    },
+    "deepseek": {
+        "url": "https://api.deepseek.com/chat/completions",
+        "model_env": "DEEPSEEK_MODEL",
+        "default_model": "deepseek-chat",
+        "json_mode": True,
+    },
+    "openrouter": {
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "model_env": "OPENROUTER_MODEL",
+        "default_model": "anthropic/claude-haiku-4.5",
+        "json_mode": False,
+        "headers": {"HTTP-Referer": "https://video.careerflowcv.com", "X-Title": "Video Studio"},
+    },
+    "mistral": {
+        "url": "https://api.mistral.ai/v1/chat/completions",
+        "model_env": "MISTRAL_MODEL",
+        "default_model": "mistral-small-latest",
+        "json_mode": True,
+    },
+    "xai": {
+        "url": "https://api.x.ai/v1/chat/completions",
+        "model_env": "XAI_MODEL",
+        "default_model": "grok-3-mini",
+        "json_mode": True,
+    },
+}
+
+
 def _resolve_ai_credentials(ai_provider: str = "off", ai_api_key: str = "") -> tuple[str, str]:
     """Return (provider, api_key) if configured either by UI session header, server .env, or local Ollama."""
     prov = (ai_provider or "off").strip().lower()
+    if prov == "anthropic":
+        prov = "claude"
     if prov == "off":
         return ("", "")
     key = (ai_api_key or "").strip()
     if prov == "ollama":
         return ("ollama", "local")
     if prov == "auto":
-        if os.environ.get("GEMINI_API_KEY", "").strip():
-            return ("gemini", os.environ["GEMINI_API_KEY"].strip())
-        if os.environ.get("OPENAI_API_KEY", "").strip():
-            return ("openai", os.environ["OPENAI_API_KEY"].strip())
+        for cand, env_name in _PROVIDER_ENV_KEYS.items():
+            val = os.environ.get(env_name, "").strip()
+            if val:
+                return (cand, val)
         try:
             from ai_providers.ollama import ollama_status
             if ollama_status(timeout=0.6).get("available"):
@@ -572,10 +628,8 @@ def _resolve_ai_credentials(ai_provider: str = "off", ai_api_key: str = "") -> t
         except Exception:
             pass
         return ("", "")
-    if prov == "gemini":
-        return ("gemini", key or os.environ.get("GEMINI_API_KEY", "").strip())
-    if prov == "openai":
-        return ("openai", key or os.environ.get("OPENAI_API_KEY", "").strip())
+    if prov in _PROVIDER_ENV_KEYS:
+        return (prov, key or os.environ.get(_PROVIDER_ENV_KEYS[prov], "").strip())
     return ("", "")
 
 
@@ -586,11 +640,9 @@ def available_server_ai_providers() -> dict[str, bool]:
         ol_ok = bool(ollama_status(timeout=0.5).get("available"))
     except Exception:
         ol_ok = False
-    return {
-        "gemini": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
-        "openai": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
-        "ollama": ol_ok,
-    }
+    out = {prov: bool(os.environ.get(env_name, "").strip()) for prov, env_name in _PROVIDER_ENV_KEYS.items()}
+    out["ollama"] = ol_ok
+    return out
 
 
 def _sanitize_error(msg: str, api_key: str) -> str:
@@ -732,48 +784,19 @@ def _call_llm_json(prompt: str, provider: str, api_key: str) -> tuple[dict | Non
                 print(f"[audio_director] AI director (gemini/{model}) failed: {last_err}")
                 _cooldown_model(model, 90.0)
                 continue
-        # Automatic cross-provider failover if server has OPENAI_API_KEY configured
-        backup_openai = os.environ.get("OPENAI_API_KEY", "").strip()
-        if backup_openai:
-            print("[audio_director] Gemini unavailable — failing over to OpenAI backup key.", flush=True)
-            return _call_llm_json(prompt, "openai", backup_openai)
+        # Automatic cross-provider failover if server has another configured backup key
+        for bk_prov in ("claude", "openai", "groq", "deepseek", "openrouter", "mistral", "xai"):
+            bk_key = os.environ.get(_PROVIDER_ENV_KEYS[bk_prov], "").strip()
+            if bk_key:
+                print(f"[audio_director] Gemini unavailable — failing over to {bk_prov} backup key.", flush=True)
+                return _call_llm_json(prompt, bk_prov, bk_key)
         return (None, 0, "", last_err or "No working Gemini Flash model found")
 
-    if provider == "openai":
-        model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini"
-        url = "https://api.openai.com/v1/chat/completions"
-        body = json.dumps({
-            "model": model,
-            "response_format": {"type": "json_object"},
-            "temperature": 0.2,
-            "messages": [{"role": "user", "content": prompt}],
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=body,
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            raw = data["choices"][0]["message"]["content"]
-            usage = data.get("usage") or {}
-            tokens = int(usage.get("total_tokens") or 0)
-            return (_parse_json_lenient(raw), tokens, model, "")
-        except urllib.error.HTTPError as exc:
-            detail = ""
-            try:
-                err_body = json.loads(exc.read().decode("utf-8", errors="ignore"))
-                detail = (err_body.get("error") or {}).get("message") or ""
-            except Exception:
-                detail = exc.reason or ""
-            err_msg = _sanitize_error(f"HTTP {exc.code}: {detail}", api_key)
-            print(f"[audio_director] AI director (openai/{model}) failed: {err_msg}")
-            return (None, 0, "", err_msg)
-        except Exception as exc:
-            err_msg = _sanitize_error(f"{type(exc).__name__}: {exc}", api_key)
-            print(f"[audio_director] AI director (openai/{model}) failed: {err_msg}")
-            return (None, 0, "", err_msg)
+    if provider == "claude":
+        return _call_claude_json(prompt, api_key)
+
+    if provider in _OPENAI_COMPAT_SPECS:
+        return _call_openai_compat_json(prompt, provider, api_key)
 
     if provider == "ollama":
         from ai_providers.ollama import OllamaProvider
@@ -783,6 +806,118 @@ def _call_llm_json(prompt: str, provider: str, api_key: str) -> tuple[dict | Non
         return (None, res.total_tokens, res.model, res.error or "Ollama request failed")
 
     return (None, 0, "", f"Unsupported provider: {provider}")
+
+
+def _call_claude_json(prompt: str, api_key: str) -> tuple[dict | None, int, str, str]:
+    """Call Anthropic Claude Messages API (transcript-only strict JSON)."""
+    env_model = os.environ.get("CLAUDE_MODEL", "").strip()
+    candidates = []
+    if env_model:
+        candidates.append(env_model)
+    for m in ("claude-haiku-4-5", "claude-sonnet-4-5", "claude-3-5-haiku-latest"):
+        if m not in candidates and not _model_in_cooldown(f"claude:{m}"):
+            candidates.append(m)
+    if not candidates:
+        candidates = [env_model or "claude-haiku-4-5"]
+
+    last_err = ""
+    for model in candidates[:3]:
+        body = json.dumps({
+            "model": model,
+            "max_tokens": 1800,
+            "temperature": 0.2,
+            "system": "You are a precise JSON video editing director. Respond ONLY with a valid JSON object — no markdown fences, no commentary.",
+            "messages": [{"role": "user", "content": prompt}],
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.anthropic.com/v1/messages",
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=35) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            blocks = data.get("content") or []
+            raw = "".join(str(b.get("text") or "") for b in blocks if isinstance(b, dict))
+            usage = data.get("usage") or {}
+            tokens = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
+            return (_parse_json_lenient(raw), tokens, str(data.get("model") or model), "")
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                err_body = json.loads(exc.read().decode("utf-8", errors="ignore"))
+                detail = (err_body.get("error") or {}).get("message") or ""
+            except Exception:
+                detail = exc.reason or ""
+            if exc.code == 404:
+                _cooldown_model(f"claude:{model}", 86400)
+            elif exc.code in (429, 503, 529):
+                _cooldown_model(f"claude:{model}", 90)
+            last_err = _sanitize_error(f"HTTP {exc.code}: {detail}", api_key)
+            print(f"[audio_director] AI director (claude/{model}) failed: {last_err}")
+            if exc.code == 401:
+                break
+        except Exception as exc:
+            _cooldown_model(f"claude:{model}", 60)
+            last_err = _sanitize_error(f"{type(exc).__name__}: {exc}", api_key)
+            print(f"[audio_director] AI director (claude/{model}) failed: {last_err}")
+    return (None, 0, "", last_err or "Claude request failed")
+
+
+def _call_openai_compat_json(prompt: str, provider: str, api_key: str) -> tuple[dict | None, int, str, str]:
+    """Shared JSON caller for OpenAI, Groq, DeepSeek, OpenRouter, Mistral, and xAI."""
+    spec = _OPENAI_COMPAT_SPECS[provider]
+    model = os.environ.get(spec["model_env"], "").strip() or spec["default_model"]
+    url = spec["url"]
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}",
+    }
+    headers.update(spec.get("headers") or {})
+
+    use_json_modes = [True, False] if spec.get("json_mode") else [False]
+    last_err = ""
+    for with_rf in use_json_modes:
+        payload: dict[str, Any] = {
+            "model": model,
+            "temperature": 0.2,
+            "messages": [
+                {"role": "system", "content": "Respond ONLY with a valid JSON object. No markdown fences or prose."},
+                {"role": "user", "content": prompt},
+            ],
+        }
+        if with_rf:
+            payload["response_format"] = {"type": "json_object"}
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=35) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            raw = data["choices"][0]["message"]["content"]
+            usage = data.get("usage") or {}
+            tokens = int(usage.get("total_tokens") or 0)
+            return (_parse_json_lenient(raw), tokens, str(data.get("model") or model), "")
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                err_body = json.loads(exc.read().decode("utf-8", errors="ignore"))
+                detail = (err_body.get("error") or {}).get("message") or ""
+            except Exception:
+                detail = exc.reason or ""
+            last_err = _sanitize_error(f"HTTP {exc.code}: {detail}", api_key)
+            # If the model rejects response_format=json_object, retry once without it
+            if with_rf and exc.code == 400 and "response_format" in detail.lower():
+                continue
+            print(f"[audio_director] AI director ({provider}/{model}) failed: {last_err}")
+            return (None, 0, "", last_err)
+        except Exception as exc:
+            last_err = _sanitize_error(f"{type(exc).__name__}: {exc}", api_key)
+            print(f"[audio_director] AI director ({provider}/{model}) failed: {last_err}")
+            return (None, 0, "", last_err)
+    return (None, 0, "", last_err or f"{provider} request failed")
 
 
 def test_ai_connection(ai_provider: str, ai_api_key: str = "") -> dict:
@@ -1004,7 +1139,25 @@ def build_audio_synced_plan(
     if llm_plan and isinstance(llm_plan.get("beats"), list):
         from ai_providers.orchestrator import validate_ai_beat_payload
         validated_beats = validate_ai_beat_payload(llm_plan, duration_sec=duration)
-        used_prov = "ollama" if (ai_provider == "ollama" or llm_model.startswith(("llama", "qwen", "mistral", "gemma"))) else ("gemini" if "gemini" in llm_model else "openai")
+        low_m = (llm_model or "").lower()
+        if ai_provider in _PROVIDER_ENV_KEYS or ai_provider == "ollama":
+            used_prov = ai_provider
+        elif "claude" in low_m:
+            used_prov = "claude"
+        elif "gemini" in low_m:
+            used_prov = "gemini"
+        elif "deepseek" in low_m:
+            used_prov = "deepseek"
+        elif "mistral" in low_m:
+            used_prov = "mistral"
+        elif "grok" in low_m:
+            used_prov = "xai"
+        elif "/" in low_m:
+            used_prov = "openrouter"
+        elif low_m.startswith(("llama", "qwen", "gemma")):
+            used_prov = "groq" if "versatile" in low_m else "ollama"
+        else:
+            used_prov = "openai"
         ai_meta = {
             "used": True,
             "provider": used_prov,
